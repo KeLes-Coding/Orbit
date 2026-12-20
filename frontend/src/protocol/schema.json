@@ -1,0 +1,3384 @@
+{
+  "$defs": {
+    "ActiveTurnSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "turn_id": {
+          "format": "uuid",
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "root_run_id": {
+          "format": "uuid",
+          "title": "Root Run Id",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/RunStatus"
+        },
+        "revision": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "through_seq": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "title": "Through Seq",
+          "type": "integer"
+        },
+        "input_message_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Input Message Id"
+        },
+        "output_message_ids": {
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "title": "Output Message Ids",
+          "type": "array"
+        },
+        "pending_approval_count": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Pending Approval Count",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "turn_id",
+        "root_run_id",
+        "status",
+        "revision",
+        "through_seq",
+        "input_message_id",
+        "output_message_ids",
+        "pending_approval_count"
+      ],
+      "title": "ActiveTurnSummary",
+      "type": "object"
+    },
+    "AgentRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "agent_id": {
+          "pattern": "\\S",
+          "title": "Agent Id",
+          "type": "string"
+        },
+        "trigger": {
+          "enum": [
+            "api",
+            "schedule"
+          ],
+          "title": "Trigger",
+          "type": "string"
+        },
+        "input": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Input",
+          "type": "object"
+        }
+      },
+      "required": [
+        "agent_id",
+        "trigger",
+        "input"
+      ],
+      "title": "AgentRequest",
+      "type": "object"
+    },
+    "ApprovalDecision": {
+      "additionalProperties": false,
+      "properties": {
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "decision": {
+          "enum": [
+            "approve",
+            "reject"
+          ],
+          "title": "Decision",
+          "type": "string"
+        }
+      },
+      "required": [
+        "request_id",
+        "decision"
+      ],
+      "title": "ApprovalDecision",
+      "type": "object"
+    },
+    "ApprovalRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "action_summary": {
+          "pattern": "\\S",
+          "title": "Action Summary",
+          "type": "string"
+        },
+        "arguments_digest": {
+          "pattern": "\\S",
+          "title": "Arguments Digest",
+          "type": "string"
+        },
+        "expires_at": {
+          "format": "date-time",
+          "pattern": "T.*(?:[Zz]|[+-]00:00)$",
+          "title": "Expires At",
+          "type": "string"
+        },
+        "revision": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "title": "Revision",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "request_id",
+        "action_summary",
+        "arguments_digest",
+        "expires_at",
+        "revision"
+      ],
+      "title": "ApprovalRequest",
+      "type": "object"
+    },
+    "ApprovalRequested": {
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1,
+          "title": "Version",
+          "type": "integer"
+        },
+        "event_id": {
+          "format": "uuid",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "occurred_at": {
+          "format": "date-time",
+          "pattern": "T.*(?:[Zz]|[+-]00:00)$",
+          "title": "Occurred At",
+          "type": "string"
+        },
+        "turn_id": {
+          "format": "uuid",
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "seq": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "minimum": 2,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "run_id": {
+          "format": "uuid",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "step_id": {
+          "format": "uuid",
+          "title": "Step Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "approval.requested",
+          "title": "Type",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/ApprovalRequest"
+        }
+      },
+      "required": [
+        "version",
+        "event_id",
+        "occurred_at",
+        "turn_id",
+        "seq",
+        "run_id",
+        "step_id",
+        "type",
+        "data"
+      ],
+      "title": "ApprovalRequested",
+      "type": "object"
+    },
+    "ApprovalResolution": {
+      "additionalProperties": false,
+      "properties": {
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "decision": {
+          "anyOf": [
+            {
+              "enum": [
+                "approve",
+                "reject"
+              ],
+              "type": "string"
+            },
+            {
+              "enum": [
+                "expired",
+                "cancelled"
+              ],
+              "type": "string"
+            }
+          ],
+          "title": "Decision"
+        },
+        "revision": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "title": "Revision",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "request_id",
+        "decision",
+        "revision"
+      ],
+      "title": "ApprovalResolution",
+      "type": "object"
+    },
+    "ApprovalResolved": {
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1,
+          "title": "Version",
+          "type": "integer"
+        },
+        "event_id": {
+          "format": "uuid",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "occurred_at": {
+          "format": "date-time",
+          "pattern": "T.*(?:[Zz]|[+-]00:00)$",
+          "title": "Occurred At",
+          "type": "string"
+        },
+        "turn_id": {
+          "format": "uuid",
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "seq": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "minimum": 2,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "run_id": {
+          "format": "uuid",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "step_id": {
+          "format": "uuid",
+          "title": "Step Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "approval.resolved",
+          "title": "Type",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/ApprovalResolution"
+        }
+      },
+      "required": [
+        "version",
+        "event_id",
+        "occurred_at",
+        "turn_id",
+        "seq",
+        "run_id",
+        "step_id",
+        "type",
+        "data"
+      ],
+      "title": "ApprovalResolved",
+      "type": "object"
+    },
+    "ArtifactPublished": {
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1,
+          "title": "Version",
+          "type": "integer"
+        },
+        "event_id": {
+          "format": "uuid",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "occurred_at": {
+          "format": "date-time",
+          "pattern": "T.*(?:[Zz]|[+-]00:00)$",
+          "title": "Occurred At",
+          "type": "string"
+        },
+        "turn_id": {
+          "format": "uuid",
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "seq": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "minimum": 2,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "run_id": {
+          "format": "uuid",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "artifact.published",
+          "title": "Type",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/ArtifactVersion"
+        }
+      },
+      "required": [
+        "version",
+        "event_id",
+        "occurred_at",
+        "turn_id",
+        "seq",
+        "run_id",
+        "type",
+        "data"
+      ],
+      "title": "ArtifactPublished",
+      "type": "object"
+    },
+    "ArtifactSnapshot": {
+      "additionalProperties": false,
+      "properties": {
+        "artifact_id": {
+          "format": "uuid",
+          "title": "Artifact Id",
+          "type": "string"
+        },
+        "revision": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "media_type": {
+          "pattern": "\\S",
+          "title": "Media Type",
+          "type": "string"
+        },
+        "title": {
+          "pattern": "\\S",
+          "title": "Title",
+          "type": "string"
+        },
+        "run_id": {
+          "format": "uuid",
+          "title": "Run Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "artifact_id",
+        "revision",
+        "media_type",
+        "title",
+        "run_id"
+      ],
+      "title": "ArtifactSnapshot",
+      "type": "object"
+    },
+    "ArtifactVersion": {
+      "additionalProperties": false,
+      "properties": {
+        "artifact_id": {
+          "format": "uuid",
+          "title": "Artifact Id",
+          "type": "string"
+        },
+        "revision": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "media_type": {
+          "pattern": "\\S",
+          "title": "Media Type",
+          "type": "string"
+        },
+        "title": {
+          "pattern": "\\S",
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "artifact_id",
+        "revision",
+        "media_type",
+        "title"
+      ],
+      "title": "ArtifactVersion",
+      "type": "object"
+    },
+    "AttemptFinished": {
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1,
+          "title": "Version",
+          "type": "integer"
+        },
+        "event_id": {
+          "format": "uuid",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "occurred_at": {
+          "format": "date-time",
+          "pattern": "T.*(?:[Zz]|[+-]00:00)$",
+          "title": "Occurred At",
+          "type": "string"
+        },
+        "turn_id": {
+          "format": "uuid",
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "seq": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "minimum": 2,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "run_id": {
+          "format": "uuid",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "step_id": {
+          "format": "uuid",
+          "title": "Step Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "attempt.finished",
+          "title": "Type",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/AttemptResult"
+        }
+      },
+      "required": [
+        "version",
+        "event_id",
+        "occurred_at",
+        "turn_id",
+        "seq",
+        "run_id",
+        "step_id",
+        "type",
+        "data"
+      ],
+      "title": "AttemptFinished",
+      "type": "object"
+    },
+    "AttemptResult": {
+      "additionalProperties": false,
+      "properties": {
+        "attempt": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "title": "Attempt",
+          "type": "integer"
+        },
+        "status": {
+          "enum": [
+            "completed",
+            "failed",
+            "cancelled",
+            "unknown"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "duration_ms": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Duration Ms",
+          "type": "integer"
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Usage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorDetail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "result_ref": {
+          "anyOf": [
+            {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Result Ref"
+        }
+      },
+      "required": [
+        "attempt",
+        "status",
+        "duration_ms"
+      ],
+      "title": "AttemptResult",
+      "type": "object"
+    },
+    "AttemptStart": {
+      "additionalProperties": false,
+      "properties": {
+        "attempt": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "title": "Attempt",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "attempt"
+      ],
+      "title": "AttemptStart",
+      "type": "object"
+    },
+    "AttemptStarted": {
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1,
+          "title": "Version",
+          "type": "integer"
+        },
+        "event_id": {
+          "format": "uuid",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "occurred_at": {
+          "format": "date-time",
+          "pattern": "T.*(?:[Zz]|[+-]00:00)$",
+          "title": "Occurred At",
+          "type": "string"
+        },
+        "turn_id": {
+          "format": "uuid",
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "seq": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "minimum": 2,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "run_id": {
+          "format": "uuid",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "step_id": {
+          "format": "uuid",
+          "title": "Step Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "attempt.started",
+          "title": "Type",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/AttemptStart"
+        }
+      },
+      "required": [
+        "version",
+        "event_id",
+        "occurred_at",
+        "turn_id",
+        "seq",
+        "run_id",
+        "step_id",
+        "type",
+        "data"
+      ],
+      "title": "AttemptStarted",
+      "type": "object"
+    },
+    "Budget": {
+      "additionalProperties": false,
+      "properties": {
+        "timeout_ms": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "title": "Timeout Ms",
+          "type": "integer"
+        },
+        "max_iterations": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "title": "Max Iterations",
+          "type": "integer"
+        },
+        "max_tool_calls": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Max Tool Calls",
+          "type": "integer"
+        },
+        "max_depth": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Max Depth",
+          "type": "integer"
+        },
+        "max_concurrency": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "title": "Max Concurrency",
+          "type": "integer"
+        },
+        "max_tokens": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "title": "Max Tokens",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "timeout_ms",
+        "max_iterations",
+        "max_tool_calls",
+        "max_depth",
+        "max_concurrency",
+        "max_tokens"
+      ],
+      "title": "Budget",
+      "type": "object"
+    },
+    "CancelRun": {
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1,
+          "title": "Version",
+          "type": "integer"
+        },
+        "command_id": {
+          "format": "uuid",
+          "title": "Command Id",
+          "type": "string"
+        },
+        "turn_id": {
+          "format": "uuid",
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "expected_revision": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "title": "Expected Revision",
+          "type": "integer"
+        },
+        "type": {
+          "const": "run.cancel",
+          "title": "Type",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/RunCancellation"
+        }
+      },
+      "required": [
+        "version",
+        "command_id",
+        "turn_id",
+        "expected_revision",
+        "type",
+        "data"
+      ],
+      "title": "CancelRun",
+      "type": "object"
+    },
+    "CancelTurn": {
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1,
+          "title": "Version",
+          "type": "integer"
+        },
+        "command_id": {
+          "format": "uuid",
+          "title": "Command Id",
+          "type": "string"
+        },
+        "turn_id": {
+          "format": "uuid",
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "expected_revision": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "title": "Expected Revision",
+          "type": "integer"
+        },
+        "type": {
+          "const": "turn.cancel",
+          "title": "Type",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/Cancellation"
+        }
+      },
+      "required": [
+        "version",
+        "command_id",
+        "turn_id",
+        "expected_revision",
+        "type",
+        "data"
+      ],
+      "title": "CancelTurn",
+      "type": "object"
+    },
+    "Cancellation": {
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "pattern": "\\S",
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "title": "Cancellation",
+      "type": "object"
+    },
+    "ChatRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "agent_id": {
+          "pattern": "\\S",
+          "title": "Agent Id",
+          "type": "string"
+        },
+        "trigger": {
+          "const": "chat",
+          "title": "Trigger",
+          "type": "string"
+        },
+        "input": {
+          "discriminator": {
+            "mapping": {
+              "edit": "#/$defs/EditChat",
+              "new": "#/$defs/NewChat",
+              "regenerate": "#/$defs/RegenerateChat",
+              "send": "#/$defs/SendChat"
+            },
+            "propertyName": "operation"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/NewChat"
+            },
+            {
+              "$ref": "#/$defs/SendChat"
+            },
+            {
+              "$ref": "#/$defs/EditChat"
+            },
+            {
+              "$ref": "#/$defs/RegenerateChat"
+            }
+          ],
+          "title": "Input"
+        }
+      },
+      "required": [
+        "agent_id",
+        "trigger",
+        "input"
+      ],
+      "title": "ChatRequest",
+      "type": "object"
+    },
+    "CommandReceipt": {
+      "additionalProperties": false,
+      "properties": {
+        "command_id": {
+          "format": "uuid",
+          "title": "Command Id",
+          "type": "string"
+        },
+        "turn_id": {
+          "format": "uuid",
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "root_run_id": {
+          "format": "uuid",
+          "title": "Root Run Id",
+          "type": "string"
+        },
+        "conversation_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Conversation Id"
+        },
+        "revision": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "accepted_at": {
+          "format": "date-time",
+          "pattern": "T.*(?:[Zz]|[+-]00:00)$",
+          "title": "Accepted At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "command_id",
+        "turn_id",
+        "root_run_id",
+        "conversation_id",
+        "revision",
+        "accepted_at"
+      ],
+      "title": "CommandReceipt",
+      "type": "object"
+    },
+    "CreateTurn": {
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1,
+          "title": "Version",
+          "type": "integer"
+        },
+        "command_id": {
+          "format": "uuid",
+          "title": "Command Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "turn.create",
+          "title": "Type",
+          "type": "string"
+        },
+        "data": {
+          "discriminator": {
+            "mapping": {
+              "api": "#/$defs/AgentRequest",
+              "chat": "#/$defs/ChatRequest",
+              "schedule": "#/$defs/AgentRequest"
+            },
+            "propertyName": "trigger"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ChatRequest"
+            },
+            {
+              "$ref": "#/$defs/AgentRequest"
+            }
+          ],
+          "title": "Data"
+        }
+      },
+      "required": [
+        "version",
+        "command_id",
+        "type",
+        "data"
+      ],
+      "title": "CreateTurn",
+      "type": "object"
+    },
+    "EditChat": {
+      "additionalProperties": false,
+      "properties": {
+        "conversation_id": {
+          "format": "uuid",
+          "title": "Conversation Id",
+          "type": "string"
+        },
+        "expected_path_revision": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "title": "Expected Path Revision",
+          "type": "integer"
+        },
+        "llm_config_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Llm Config Id"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model"
+        },
+        "content": {
+          "default": "",
+          "title": "Content",
+          "type": "string"
+        },
+        "file_ids": {
+          "default": [],
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "title": "File Ids",
+          "type": "array"
+        },
+        "operation": {
+          "const": "edit",
+          "title": "Operation",
+          "type": "string"
+        },
+        "source_message_id": {
+          "format": "uuid",
+          "title": "Source Message Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "conversation_id",
+        "expected_path_revision",
+        "operation",
+        "source_message_id"
+      ],
+      "title": "EditChat",
+      "type": "object"
+    },
+    "ErrorDetail": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "pattern": "\\S",
+          "title": "Code",
+          "type": "string"
+        },
+        "message": {
+          "pattern": "\\S",
+          "title": "Message",
+          "type": "string"
+        },
+        "retryable": {
+          "title": "Retryable",
+          "type": "boolean"
+        },
+        "details": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Details"
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "retryable"
+      ],
+      "title": "ErrorDetail",
+      "type": "object"
+    },
+    "ErrorResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "pattern": "\\S",
+          "title": "Code",
+          "type": "string"
+        },
+        "message": {
+          "pattern": "\\S",
+          "title": "Message",
+          "type": "string"
+        },
+        "retryable": {
+          "title": "Retryable",
+          "type": "boolean"
+        },
+        "details": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Details"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "retryable",
+        "request_id"
+      ],
+      "title": "ErrorResponse",
+      "type": "object"
+    },
+    "EventPage": {
+      "additionalProperties": false,
+      "properties": {
+        "items": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "approval.requested": "#/$defs/ApprovalRequested",
+                "approval.resolved": "#/$defs/ApprovalResolved",
+                "artifact.published": "#/$defs/ArtifactPublished",
+                "attempt.finished": "#/$defs/AttemptFinished",
+                "attempt.started": "#/$defs/AttemptStarted",
+                "message.created": "#/$defs/MessageCreated",
+                "message.delta": "#/$defs/MessageDelta",
+                "message.finalized": "#/$defs/MessageFinalized",
+                "run.created": "#/$defs/RunCreated",
+                "run.status_changed": "#/$defs/RunStatusChanged",
+                "step.created": "#/$defs/StepCreated",
+                "step.progress": "#/$defs/StepProgress",
+                "step.status_changed": "#/$defs/StepStatusChanged",
+                "turn.closed": "#/$defs/TurnClosed",
+                "turn.created": "#/$defs/TurnCreated"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/TurnCreated"
+              },
+              {
+                "$ref": "#/$defs/RunCreated"
+              },
+              {
+                "$ref": "#/$defs/RunStatusChanged"
+              },
+              {
+                "$ref": "#/$defs/StepCreated"
+              },
+              {
+                "$ref": "#/$defs/StepStatusChanged"
+              },
+              {
+                "$ref": "#/$defs/AttemptStarted"
+              },
+              {
+                "$ref": "#/$defs/AttemptFinished"
+              },
+              {
+                "$ref": "#/$defs/StepProgress"
+              },
+              {
+                "$ref": "#/$defs/ApprovalRequested"
+              },
+              {
+                "$ref": "#/$defs/ApprovalResolved"
+              },
+              {
+                "$ref": "#/$defs/MessageCreated"
+              },
+              {
+                "$ref": "#/$defs/MessageDelta"
+              },
+              {
+                "$ref": "#/$defs/MessageFinalized"
+              },
+              {
+                "$ref": "#/$defs/ArtifactPublished"
+              },
+              {
+                "$ref": "#/$defs/TurnClosed"
+              }
+            ]
+          },
+          "title": "Items",
+          "type": "array"
+        },
+        "next_after": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Next After",
+          "type": "integer"
+        },
+        "has_more": {
+          "title": "Has More",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "items",
+        "next_after",
+        "has_more"
+      ],
+      "title": "EventPage",
+      "type": "object"
+    },
+    "FailurePolicy": {
+      "enum": [
+        "required",
+        "best_effort"
+      ],
+      "title": "FailurePolicy",
+      "type": "string"
+    },
+    "FinalMessage": {
+      "additionalProperties": false,
+      "properties": {
+        "message_id": {
+          "format": "uuid",
+          "title": "Message Id",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "completed",
+            "partial",
+            "failed",
+            "cancelled"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "content_ref": {
+          "pattern": "\\S",
+          "title": "Content Ref",
+          "type": "string"
+        }
+      },
+      "required": [
+        "message_id",
+        "status",
+        "content_ref"
+      ],
+      "title": "FinalMessage",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "MessageCreated": {
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1,
+          "title": "Version",
+          "type": "integer"
+        },
+        "event_id": {
+          "format": "uuid",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "occurred_at": {
+          "format": "date-time",
+          "pattern": "T.*(?:[Zz]|[+-]00:00)$",
+          "title": "Occurred At",
+          "type": "string"
+        },
+        "turn_id": {
+          "format": "uuid",
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "seq": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "minimum": 2,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "run_id": {
+          "format": "uuid",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "message.created",
+          "title": "Type",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/MessageIdentity"
+        }
+      },
+      "required": [
+        "version",
+        "event_id",
+        "occurred_at",
+        "turn_id",
+        "seq",
+        "run_id",
+        "type",
+        "data"
+      ],
+      "title": "MessageCreated",
+      "type": "object"
+    },
+    "MessageDelta": {
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1,
+          "title": "Version",
+          "type": "integer"
+        },
+        "event_id": {
+          "format": "uuid",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "occurred_at": {
+          "format": "date-time",
+          "pattern": "T.*(?:[Zz]|[+-]00:00)$",
+          "title": "Occurred At",
+          "type": "string"
+        },
+        "turn_id": {
+          "format": "uuid",
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "seq": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "minimum": 2,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "run_id": {
+          "format": "uuid",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "message.delta",
+          "title": "Type",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/TextDelta"
+        }
+      },
+      "required": [
+        "version",
+        "event_id",
+        "occurred_at",
+        "turn_id",
+        "seq",
+        "run_id",
+        "type",
+        "data"
+      ],
+      "title": "MessageDelta",
+      "type": "object"
+    },
+    "MessageFinalized": {
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1,
+          "title": "Version",
+          "type": "integer"
+        },
+        "event_id": {
+          "format": "uuid",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "occurred_at": {
+          "format": "date-time",
+          "pattern": "T.*(?:[Zz]|[+-]00:00)$",
+          "title": "Occurred At",
+          "type": "string"
+        },
+        "turn_id": {
+          "format": "uuid",
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "seq": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "minimum": 2,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "run_id": {
+          "format": "uuid",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "message.finalized",
+          "title": "Type",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/FinalMessage"
+        }
+      },
+      "required": [
+        "version",
+        "event_id",
+        "occurred_at",
+        "turn_id",
+        "seq",
+        "run_id",
+        "type",
+        "data"
+      ],
+      "title": "MessageFinalized",
+      "type": "object"
+    },
+    "MessageIdentity": {
+      "additionalProperties": false,
+      "properties": {
+        "message_id": {
+          "format": "uuid",
+          "title": "Message Id",
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "assistant",
+            "user",
+            "system",
+            "tool"
+          ],
+          "title": "Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "message_id",
+        "role"
+      ],
+      "title": "MessageIdentity",
+      "type": "object"
+    },
+    "MessageSnapshot": {
+      "additionalProperties": false,
+      "properties": {
+        "message_id": {
+          "format": "uuid",
+          "title": "Message Id",
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "assistant",
+            "user",
+            "system",
+            "tool"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "run_id": {
+          "format": "uuid",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "status": {
+          "anyOf": [
+            {
+              "const": "streaming",
+              "type": "string"
+            },
+            {
+              "enum": [
+                "completed",
+                "partial",
+                "failed",
+                "cancelled"
+              ],
+              "type": "string"
+            }
+          ],
+          "title": "Status"
+        },
+        "content": {
+          "title": "Content",
+          "type": "string"
+        },
+        "reasoning_summary": {
+          "default": "",
+          "title": "Reasoning Summary",
+          "type": "string"
+        }
+      },
+      "required": [
+        "message_id",
+        "role",
+        "run_id",
+        "status",
+        "content"
+      ],
+      "title": "MessageSnapshot",
+      "type": "object"
+    },
+    "NewChat": {
+      "additionalProperties": false,
+      "properties": {
+        "llm_config_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Llm Config Id"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model"
+        },
+        "content": {
+          "default": "",
+          "title": "Content",
+          "type": "string"
+        },
+        "file_ids": {
+          "default": [],
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "title": "File Ids",
+          "type": "array"
+        },
+        "operation": {
+          "const": "new",
+          "title": "Operation",
+          "type": "string"
+        },
+        "chat_mode": {
+          "default": "chat",
+          "enum": [
+            "chat",
+            "rag",
+            "agent",
+            "tool"
+          ],
+          "title": "Chat Mode",
+          "type": "string"
+        },
+        "metadata": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Metadata",
+          "type": "object"
+        }
+      },
+      "required": [
+        "operation"
+      ],
+      "title": "NewChat",
+      "type": "object"
+    },
+    "PendingApproval": {
+      "additionalProperties": false,
+      "properties": {
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "action_summary": {
+          "pattern": "\\S",
+          "title": "Action Summary",
+          "type": "string"
+        },
+        "arguments_digest": {
+          "pattern": "\\S",
+          "title": "Arguments Digest",
+          "type": "string"
+        },
+        "expires_at": {
+          "format": "date-time",
+          "pattern": "T.*(?:[Zz]|[+-]00:00)$",
+          "title": "Expires At",
+          "type": "string"
+        },
+        "revision": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "run_id": {
+          "format": "uuid",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "step_id": {
+          "format": "uuid",
+          "title": "Step Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "request_id",
+        "action_summary",
+        "arguments_digest",
+        "expires_at",
+        "revision",
+        "run_id",
+        "step_id"
+      ],
+      "title": "PendingApproval",
+      "type": "object"
+    },
+    "Progress": {
+      "additionalProperties": false,
+      "properties": {
+        "summary": {
+          "pattern": "\\S",
+          "title": "Summary",
+          "type": "string"
+        },
+        "current": {
+          "anyOf": [
+            {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Current"
+        },
+        "total": {
+          "anyOf": [
+            {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Total"
+        }
+      },
+      "required": [
+        "summary"
+      ],
+      "title": "Progress",
+      "type": "object"
+    },
+    "RegenerateChat": {
+      "additionalProperties": false,
+      "properties": {
+        "conversation_id": {
+          "format": "uuid",
+          "title": "Conversation Id",
+          "type": "string"
+        },
+        "expected_path_revision": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "title": "Expected Path Revision",
+          "type": "integer"
+        },
+        "llm_config_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Llm Config Id"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model"
+        },
+        "operation": {
+          "const": "regenerate",
+          "title": "Operation",
+          "type": "string"
+        },
+        "source_message_id": {
+          "format": "uuid",
+          "title": "Source Message Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "conversation_id",
+        "expected_path_revision",
+        "operation",
+        "source_message_id"
+      ],
+      "title": "RegenerateChat",
+      "type": "object"
+    },
+    "RespondApproval": {
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1,
+          "title": "Version",
+          "type": "integer"
+        },
+        "command_id": {
+          "format": "uuid",
+          "title": "Command Id",
+          "type": "string"
+        },
+        "turn_id": {
+          "format": "uuid",
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "expected_revision": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "title": "Expected Revision",
+          "type": "integer"
+        },
+        "type": {
+          "const": "approval.respond",
+          "title": "Type",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/ApprovalDecision"
+        }
+      },
+      "required": [
+        "version",
+        "command_id",
+        "turn_id",
+        "expected_revision",
+        "type",
+        "data"
+      ],
+      "title": "RespondApproval",
+      "type": "object"
+    },
+    "ResumePoint": {
+      "additionalProperties": false,
+      "properties": {
+        "resume_point_id": {
+          "format": "uuid",
+          "title": "Resume Point Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "resume_point_id"
+      ],
+      "title": "ResumePoint",
+      "type": "object"
+    },
+    "ResumeTurn": {
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1,
+          "title": "Version",
+          "type": "integer"
+        },
+        "command_id": {
+          "format": "uuid",
+          "title": "Command Id",
+          "type": "string"
+        },
+        "turn_id": {
+          "format": "uuid",
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "expected_revision": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "title": "Expected Revision",
+          "type": "integer"
+        },
+        "type": {
+          "const": "turn.resume",
+          "title": "Type",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/ResumePoint"
+        }
+      },
+      "required": [
+        "version",
+        "command_id",
+        "turn_id",
+        "expected_revision",
+        "type",
+        "data"
+      ],
+      "title": "ResumeTurn",
+      "type": "object"
+    },
+    "RetrySource": {
+      "additionalProperties": false,
+      "properties": {
+        "source_turn_id": {
+          "format": "uuid",
+          "title": "Source Turn Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_turn_id"
+      ],
+      "title": "RetrySource",
+      "type": "object"
+    },
+    "RetryTurn": {
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1,
+          "title": "Version",
+          "type": "integer"
+        },
+        "command_id": {
+          "format": "uuid",
+          "title": "Command Id",
+          "type": "string"
+        },
+        "turn_id": {
+          "format": "uuid",
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "expected_revision": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "title": "Expected Revision",
+          "type": "integer"
+        },
+        "type": {
+          "const": "turn.retry",
+          "title": "Type",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/RetrySource"
+        }
+      },
+      "required": [
+        "version",
+        "command_id",
+        "turn_id",
+        "expected_revision",
+        "type",
+        "data"
+      ],
+      "title": "RetryTurn",
+      "type": "object"
+    },
+    "RunCancellation": {
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "pattern": "\\S",
+          "title": "Reason",
+          "type": "string"
+        },
+        "run_id": {
+          "format": "uuid",
+          "title": "Run Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason",
+        "run_id"
+      ],
+      "title": "RunCancellation",
+      "type": "object"
+    },
+    "RunChange": {
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/RunStatus"
+        },
+        "to": {
+          "$ref": "#/$defs/RunStatus"
+        },
+        "revision": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorDetail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "from",
+        "to",
+        "revision"
+      ],
+      "title": "RunChange",
+      "type": "object"
+    },
+    "RunCreated": {
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1,
+          "title": "Version",
+          "type": "integer"
+        },
+        "event_id": {
+          "format": "uuid",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "occurred_at": {
+          "format": "date-time",
+          "pattern": "T.*(?:[Zz]|[+-]00:00)$",
+          "title": "Occurred At",
+          "type": "string"
+        },
+        "turn_id": {
+          "format": "uuid",
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "seq": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "minimum": 2,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "run_id": {
+          "format": "uuid",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "run.created",
+          "title": "Type",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/RunIdentity"
+        }
+      },
+      "required": [
+        "version",
+        "event_id",
+        "occurred_at",
+        "turn_id",
+        "seq",
+        "run_id",
+        "type",
+        "data"
+      ],
+      "title": "RunCreated",
+      "type": "object"
+    },
+    "RunIdentity": {
+      "additionalProperties": false,
+      "properties": {
+        "agent_id": {
+          "pattern": "\\S",
+          "title": "Agent Id",
+          "type": "string"
+        },
+        "agent_revision": {
+          "pattern": "\\S",
+          "title": "Agent Revision",
+          "type": "string"
+        },
+        "parent_run_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Parent Run Id"
+        },
+        "parent_step_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Parent Step Id"
+        },
+        "failure_policy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FailurePolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "agent_id",
+        "agent_revision",
+        "parent_run_id",
+        "parent_step_id"
+      ],
+      "title": "RunIdentity",
+      "type": "object"
+    },
+    "RunSnapshot": {
+      "additionalProperties": false,
+      "properties": {
+        "agent_id": {
+          "pattern": "\\S",
+          "title": "Agent Id",
+          "type": "string"
+        },
+        "agent_revision": {
+          "pattern": "\\S",
+          "title": "Agent Revision",
+          "type": "string"
+        },
+        "parent_run_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Parent Run Id"
+        },
+        "parent_step_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Parent Step Id"
+        },
+        "failure_policy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FailurePolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "turn_id": {
+          "format": "uuid",
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "run_id": {
+          "format": "uuid",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/RunStatus"
+        },
+        "budget": {
+          "$ref": "#/$defs/Budget"
+        },
+        "usage": {
+          "$ref": "#/$defs/Usage"
+        },
+        "started_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "pattern": "T.*(?:[Zz]|[+-]00:00)$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Started At"
+        },
+        "finished_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "pattern": "T.*(?:[Zz]|[+-]00:00)$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Finished At"
+        },
+        "wait_reason": {
+          "anyOf": [
+            {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Wait Reason"
+        },
+        "allowed_actions": {
+          "items": {
+            "enum": [
+              "turn.cancel",
+              "run.cancel",
+              "turn.retry",
+              "turn.resume",
+              "approval.respond"
+            ],
+            "type": "string"
+          },
+          "title": "Allowed Actions",
+          "type": "array"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorDetail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "agent_id",
+        "agent_revision",
+        "parent_run_id",
+        "parent_step_id",
+        "turn_id",
+        "run_id",
+        "status",
+        "budget",
+        "usage",
+        "allowed_actions"
+      ],
+      "title": "RunSnapshot",
+      "type": "object"
+    },
+    "RunStatus": {
+      "enum": [
+        "pending",
+        "running",
+        "waiting",
+        "interrupted",
+        "cancelling",
+        "completed",
+        "failed",
+        "cancelled"
+      ],
+      "title": "RunStatus",
+      "type": "string"
+    },
+    "RunStatusChanged": {
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1,
+          "title": "Version",
+          "type": "integer"
+        },
+        "event_id": {
+          "format": "uuid",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "occurred_at": {
+          "format": "date-time",
+          "pattern": "T.*(?:[Zz]|[+-]00:00)$",
+          "title": "Occurred At",
+          "type": "string"
+        },
+        "turn_id": {
+          "format": "uuid",
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "seq": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "minimum": 2,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "run_id": {
+          "format": "uuid",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "run.status_changed",
+          "title": "Type",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/RunChange"
+        }
+      },
+      "required": [
+        "version",
+        "event_id",
+        "occurred_at",
+        "turn_id",
+        "seq",
+        "run_id",
+        "type",
+        "data"
+      ],
+      "title": "RunStatusChanged",
+      "type": "object"
+    },
+    "RunningAttempt": {
+      "additionalProperties": false,
+      "properties": {
+        "attempt": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "title": "Attempt",
+          "type": "integer"
+        },
+        "status": {
+          "const": "running",
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "attempt",
+        "status"
+      ],
+      "title": "RunningAttempt",
+      "type": "object"
+    },
+    "SendChat": {
+      "additionalProperties": false,
+      "properties": {
+        "conversation_id": {
+          "format": "uuid",
+          "title": "Conversation Id",
+          "type": "string"
+        },
+        "expected_path_revision": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "title": "Expected Path Revision",
+          "type": "integer"
+        },
+        "llm_config_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Llm Config Id"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model"
+        },
+        "content": {
+          "default": "",
+          "title": "Content",
+          "type": "string"
+        },
+        "file_ids": {
+          "default": [],
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "title": "File Ids",
+          "type": "array"
+        },
+        "operation": {
+          "const": "send",
+          "title": "Operation",
+          "type": "string"
+        },
+        "parent_message_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Parent Message Id"
+        }
+      },
+      "required": [
+        "conversation_id",
+        "expected_path_revision",
+        "operation",
+        "parent_message_id"
+      ],
+      "title": "SendChat",
+      "type": "object"
+    },
+    "StepChange": {
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/StepStatus"
+        },
+        "to": {
+          "$ref": "#/$defs/StepStatus"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorDetail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "output_summary": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Output Summary"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "title": "StepChange",
+      "type": "object"
+    },
+    "StepCreated": {
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1,
+          "title": "Version",
+          "type": "integer"
+        },
+        "event_id": {
+          "format": "uuid",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "occurred_at": {
+          "format": "date-time",
+          "pattern": "T.*(?:[Zz]|[+-]00:00)$",
+          "title": "Occurred At",
+          "type": "string"
+        },
+        "turn_id": {
+          "format": "uuid",
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "seq": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "minimum": 2,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "run_id": {
+          "format": "uuid",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "step_id": {
+          "format": "uuid",
+          "title": "Step Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "step.created",
+          "title": "Type",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/StepIdentity"
+        }
+      },
+      "required": [
+        "version",
+        "event_id",
+        "occurred_at",
+        "turn_id",
+        "seq",
+        "run_id",
+        "step_id",
+        "type",
+        "data"
+      ],
+      "title": "StepCreated",
+      "type": "object"
+    },
+    "StepIdentity": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/StepKind"
+        },
+        "name": {
+          "pattern": "\\S",
+          "title": "Name",
+          "type": "string"
+        },
+        "iteration": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Iteration"
+        },
+        "caused_by_step_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Caused By Step Id"
+        },
+        "tool_call_id": {
+          "anyOf": [
+            {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tool Call Id"
+        },
+        "input_summary": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Input Summary"
+        }
+      },
+      "required": [
+        "kind",
+        "name"
+      ],
+      "title": "StepIdentity",
+      "type": "object"
+    },
+    "StepKind": {
+      "enum": [
+        "model",
+        "tool",
+        "delegate"
+      ],
+      "title": "StepKind",
+      "type": "string"
+    },
+    "StepProgress": {
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1,
+          "title": "Version",
+          "type": "integer"
+        },
+        "event_id": {
+          "format": "uuid",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "occurred_at": {
+          "format": "date-time",
+          "pattern": "T.*(?:[Zz]|[+-]00:00)$",
+          "title": "Occurred At",
+          "type": "string"
+        },
+        "turn_id": {
+          "format": "uuid",
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "seq": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "minimum": 2,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "run_id": {
+          "format": "uuid",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "step_id": {
+          "format": "uuid",
+          "title": "Step Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "step.progress",
+          "title": "Type",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/Progress"
+        }
+      },
+      "required": [
+        "version",
+        "event_id",
+        "occurred_at",
+        "turn_id",
+        "seq",
+        "run_id",
+        "step_id",
+        "type",
+        "data"
+      ],
+      "title": "StepProgress",
+      "type": "object"
+    },
+    "StepSnapshot": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/StepKind"
+        },
+        "name": {
+          "pattern": "\\S",
+          "title": "Name",
+          "type": "string"
+        },
+        "iteration": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Iteration"
+        },
+        "caused_by_step_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Caused By Step Id"
+        },
+        "tool_call_id": {
+          "anyOf": [
+            {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tool Call Id"
+        },
+        "input_summary": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Input Summary"
+        },
+        "step_id": {
+          "format": "uuid",
+          "title": "Step Id",
+          "type": "string"
+        },
+        "run_id": {
+          "format": "uuid",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/StepStatus"
+        },
+        "attempts": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "cancelled": "#/$defs/AttemptResult",
+                "completed": "#/$defs/AttemptResult",
+                "failed": "#/$defs/AttemptResult",
+                "running": "#/$defs/RunningAttempt",
+                "unknown": "#/$defs/AttemptResult"
+              },
+              "propertyName": "status"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/RunningAttempt"
+              },
+              {
+                "$ref": "#/$defs/AttemptResult"
+              }
+            ]
+          },
+          "title": "Attempts",
+          "type": "array"
+        },
+        "output_summary": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Output Summary"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorDetail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "step_id",
+        "run_id",
+        "status",
+        "attempts"
+      ],
+      "title": "StepSnapshot",
+      "type": "object"
+    },
+    "StepStatus": {
+      "enum": [
+        "pending",
+        "running",
+        "waiting",
+        "retrying",
+        "completed",
+        "failed",
+        "cancelled"
+      ],
+      "title": "StepStatus",
+      "type": "string"
+    },
+    "StepStatusChanged": {
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1,
+          "title": "Version",
+          "type": "integer"
+        },
+        "event_id": {
+          "format": "uuid",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "occurred_at": {
+          "format": "date-time",
+          "pattern": "T.*(?:[Zz]|[+-]00:00)$",
+          "title": "Occurred At",
+          "type": "string"
+        },
+        "turn_id": {
+          "format": "uuid",
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "seq": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "minimum": 2,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "run_id": {
+          "format": "uuid",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "step_id": {
+          "format": "uuid",
+          "title": "Step Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "step.status_changed",
+          "title": "Type",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/StepChange"
+        }
+      },
+      "required": [
+        "version",
+        "event_id",
+        "occurred_at",
+        "turn_id",
+        "seq",
+        "run_id",
+        "step_id",
+        "type",
+        "data"
+      ],
+      "title": "StepStatusChanged",
+      "type": "object"
+    },
+    "TextDelta": {
+      "additionalProperties": false,
+      "properties": {
+        "message_id": {
+          "format": "uuid",
+          "title": "Message Id",
+          "type": "string"
+        },
+        "channel": {
+          "enum": [
+            "content",
+            "reasoning_summary"
+          ],
+          "title": "Channel",
+          "type": "string"
+        },
+        "delta": {
+          "minLength": 1,
+          "title": "Delta",
+          "type": "string"
+        }
+      },
+      "required": [
+        "message_id",
+        "channel",
+        "delta"
+      ],
+      "title": "TextDelta",
+      "type": "object"
+    },
+    "TurnClosed": {
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1,
+          "title": "Version",
+          "type": "integer"
+        },
+        "event_id": {
+          "format": "uuid",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "occurred_at": {
+          "format": "date-time",
+          "pattern": "T.*(?:[Zz]|[+-]00:00)$",
+          "title": "Occurred At",
+          "type": "string"
+        },
+        "turn_id": {
+          "format": "uuid",
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "seq": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "minimum": 2,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "type": {
+          "const": "turn.closed",
+          "title": "Type",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/TurnResult"
+        }
+      },
+      "required": [
+        "version",
+        "event_id",
+        "occurred_at",
+        "turn_id",
+        "seq",
+        "type",
+        "data"
+      ],
+      "title": "TurnClosed",
+      "type": "object"
+    },
+    "TurnCreated": {
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1,
+          "title": "Version",
+          "type": "integer"
+        },
+        "event_id": {
+          "format": "uuid",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "occurred_at": {
+          "format": "date-time",
+          "pattern": "T.*(?:[Zz]|[+-]00:00)$",
+          "title": "Occurred At",
+          "type": "string"
+        },
+        "turn_id": {
+          "format": "uuid",
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "seq": {
+          "const": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "type": {
+          "const": "turn.created",
+          "title": "Type",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/TurnStart"
+        }
+      },
+      "required": [
+        "version",
+        "event_id",
+        "occurred_at",
+        "turn_id",
+        "seq",
+        "type",
+        "data"
+      ],
+      "title": "TurnCreated",
+      "type": "object"
+    },
+    "TurnResult": {
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "enum": [
+            "completed",
+            "failed",
+            "cancelled"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "revision": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "usage": {
+          "$ref": "#/$defs/Usage"
+        },
+        "warnings": {
+          "items": {
+            "$ref": "#/$defs/ErrorDetail"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "status",
+        "revision",
+        "usage",
+        "warnings"
+      ],
+      "title": "TurnResult",
+      "type": "object"
+    },
+    "TurnSnapshot": {
+      "additionalProperties": false,
+      "properties": {
+        "turn_id": {
+          "format": "uuid",
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "root_run_id": {
+          "format": "uuid",
+          "title": "Root Run Id",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/RunStatus"
+        },
+        "revision": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "through_seq": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "title": "Through Seq",
+          "type": "integer"
+        },
+        "runs": {
+          "items": {
+            "$ref": "#/$defs/RunSnapshot"
+          },
+          "title": "Runs",
+          "type": "array"
+        },
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/StepSnapshot"
+          },
+          "title": "Steps",
+          "type": "array"
+        },
+        "pending_approvals": {
+          "items": {
+            "$ref": "#/$defs/PendingApproval"
+          },
+          "title": "Pending Approvals",
+          "type": "array"
+        },
+        "messages": {
+          "items": {
+            "$ref": "#/$defs/MessageSnapshot"
+          },
+          "title": "Messages",
+          "type": "array"
+        },
+        "artifacts": {
+          "items": {
+            "$ref": "#/$defs/ArtifactSnapshot"
+          },
+          "title": "Artifacts",
+          "type": "array"
+        },
+        "usage": {
+          "$ref": "#/$defs/Usage"
+        }
+      },
+      "required": [
+        "turn_id",
+        "root_run_id",
+        "status",
+        "revision",
+        "through_seq",
+        "runs",
+        "steps",
+        "pending_approvals",
+        "messages",
+        "artifacts",
+        "usage"
+      ],
+      "title": "TurnSnapshot",
+      "type": "object"
+    },
+    "TurnStart": {
+      "additionalProperties": false,
+      "properties": {
+        "root_run_id": {
+          "format": "uuid",
+          "title": "Root Run Id",
+          "type": "string"
+        },
+        "conversation_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Conversation Id"
+        },
+        "trigger": {
+          "enum": [
+            "chat",
+            "api",
+            "schedule"
+          ],
+          "title": "Trigger",
+          "type": "string"
+        },
+        "revision": {
+          "const": 1,
+          "title": "Revision",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "root_run_id",
+        "conversation_id",
+        "trigger",
+        "revision"
+      ],
+      "title": "TurnStart",
+      "type": "object"
+    },
+    "Usage": {
+      "additionalProperties": false,
+      "properties": {
+        "input_tokens": {
+          "anyOf": [
+            {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Input Tokens"
+        },
+        "output_tokens": {
+          "anyOf": [
+            {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Output Tokens"
+        },
+        "complete": {
+          "title": "Complete",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "input_tokens",
+        "output_tokens",
+        "complete"
+      ],
+      "title": "Usage",
+      "type": "object"
+    }
+  },
+  "title": "Orbit Runtime Protocol v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "oneOf": [
+    {
+      "title": "Command",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/CreateTurn"
+        },
+        {
+          "$ref": "#/$defs/CancelTurn"
+        },
+        {
+          "$ref": "#/$defs/CancelRun"
+        },
+        {
+          "$ref": "#/$defs/ResumeTurn"
+        },
+        {
+          "$ref": "#/$defs/RespondApproval"
+        },
+        {
+          "$ref": "#/$defs/RetryTurn"
+        }
+      ],
+      "discriminator": {
+        "propertyName": "type",
+        "mapping": {
+          "turn.create": "#/$defs/CreateTurn",
+          "turn.cancel": "#/$defs/CancelTurn",
+          "run.cancel": "#/$defs/CancelRun",
+          "turn.resume": "#/$defs/ResumeTurn",
+          "approval.respond": "#/$defs/RespondApproval",
+          "turn.retry": "#/$defs/RetryTurn"
+        }
+      }
+    },
+    {
+      "title": "CommandReceipt",
+      "$ref": "#/$defs/CommandReceipt"
+    },
+    {
+      "title": "ErrorResponse",
+      "$ref": "#/$defs/ErrorResponse"
+    },
+    {
+      "title": "Event",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/TurnCreated"
+        },
+        {
+          "$ref": "#/$defs/RunCreated"
+        },
+        {
+          "$ref": "#/$defs/RunStatusChanged"
+        },
+        {
+          "$ref": "#/$defs/StepCreated"
+        },
+        {
+          "$ref": "#/$defs/StepStatusChanged"
+        },
+        {
+          "$ref": "#/$defs/AttemptStarted"
+        },
+        {
+          "$ref": "#/$defs/AttemptFinished"
+        },
+        {
+          "$ref": "#/$defs/StepProgress"
+        },
+        {
+          "$ref": "#/$defs/ApprovalRequested"
+        },
+        {
+          "$ref": "#/$defs/ApprovalResolved"
+        },
+        {
+          "$ref": "#/$defs/MessageCreated"
+        },
+        {
+          "$ref": "#/$defs/MessageDelta"
+        },
+        {
+          "$ref": "#/$defs/MessageFinalized"
+        },
+        {
+          "$ref": "#/$defs/ArtifactPublished"
+        },
+        {
+          "$ref": "#/$defs/TurnClosed"
+        }
+      ],
+      "discriminator": {
+        "propertyName": "type",
+        "mapping": {
+          "turn.created": "#/$defs/TurnCreated",
+          "run.created": "#/$defs/RunCreated",
+          "run.status_changed": "#/$defs/RunStatusChanged",
+          "step.created": "#/$defs/StepCreated",
+          "step.status_changed": "#/$defs/StepStatusChanged",
+          "attempt.started": "#/$defs/AttemptStarted",
+          "attempt.finished": "#/$defs/AttemptFinished",
+          "step.progress": "#/$defs/StepProgress",
+          "approval.requested": "#/$defs/ApprovalRequested",
+          "approval.resolved": "#/$defs/ApprovalResolved",
+          "message.created": "#/$defs/MessageCreated",
+          "message.delta": "#/$defs/MessageDelta",
+          "message.finalized": "#/$defs/MessageFinalized",
+          "artifact.published": "#/$defs/ArtifactPublished",
+          "turn.closed": "#/$defs/TurnClosed"
+        }
+      }
+    },
+    {
+      "title": "EventPage",
+      "$ref": "#/$defs/EventPage"
+    },
+    {
+      "title": "ActiveTurns",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ActiveTurnSummary"
+      }
+    },
+    {
+      "title": "TurnSnapshot",
+      "$ref": "#/$defs/TurnSnapshot"
+    },
+    {
+      "title": "RunSnapshot",
+      "$ref": "#/$defs/RunSnapshot"
+    },
+    {
+      "title": "StepSnapshot",
+      "$ref": "#/$defs/StepSnapshot"
+    }
+  ]
+}
