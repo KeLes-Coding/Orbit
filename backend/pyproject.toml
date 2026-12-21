@@ -24,7 +24,7 @@ dependencies = [
     "pydantic-settings",
     "python-multipart",
     "pytest",
-    "sqlalchemy",
+    "sqlalchemy[asyncio]",
     "uvicorn",
 ]
 
