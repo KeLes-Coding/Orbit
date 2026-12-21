@@ -356,6 +356,20 @@ def test_chat_graph_uses_leased_input_and_pinned_model(outcome):
                 assert output.llm_config_id == config_id and not output.reasoning_content
                 assert page.items[3].data.message_id == page.items[4].data.message_id == output.id
                 assert page.items[4].data.content_ref == f"message:{output.id}"
+                reader = RuntimeRepository(session, principal)
+                snapshot = await reader.snapshot(turn.id)
+                assert snapshot.through_seq == page.next_after and snapshot.status == "running"
+                assert snapshot.steps[0].attempts[0].status == expected
+                assert [item.message_id for item in snapshot.messages] == [output.id]
+                assert snapshot.messages[0].content == output.content
+                assert "private" not in snapshot.model_dump_json()
+                summaries = await reader.active_turns(conversation.id)
+                assert len(summaries) == 1 and summaries[0].output_message_ids == (output.id,)
+                assert summaries[0].input_message_id == parent.id
+                with pytest.raises(LookupError):
+                    await RuntimeRepository(session, uuid4()).snapshot(turn.id)
+                with pytest.raises(LookupError):
+                    await RuntimeRepository(session, uuid4()).active_turns(conversation.id)
                 assert "private provider details" not in str(output.response_metadata)
                 if expected == "completed":
                     assert output.content == "answer" and output.token_usage == attempt.usage

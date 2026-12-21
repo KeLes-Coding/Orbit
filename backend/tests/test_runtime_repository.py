@@ -1,4 +1,5 @@
 import asyncio
+import json
 import multiprocessing
 import os
 from contextlib import asynccontextmanager
@@ -24,6 +25,7 @@ from app.protocol.events import (
 from app.protocol.lifecycle import InvalidTransition
 from app.protocol.snapshots import Budget
 from app.repositories.runtime import LeaseLost, RuntimeRepository
+from app.services.runtime_stream import open_event_stream
 from app.services.runtime_worker import RuntimeWorker
 
 URL = os.getenv("ORBIT_TEST_DATABASE_URL")
@@ -416,6 +418,44 @@ async def running(repo, cmd):
     return receipt
 
 
+def test_stream_replay_and_disconnect():
+    async def scenario():
+        async with database() as tx:
+            async with tx() as repo:
+                receipt = await repo.create_turn(command(), agent_revision="v1", budget=BUDGET)
+                turn = receipt.turn_id
+                sessions = async_sessionmaker(repo.session.bind)
+                principal = repo.user_id
+                snapshot = await repo.snapshot(turn)
+            for invalid in ("-1", "", " 1", "1.0", "+1", "０"):
+                with pytest.raises(ValueError):
+                    await open_event_stream(sessions, principal, turn, last_event_id=invalid)
+            with pytest.raises(LookupError):
+                await open_event_stream(sessions, uuid4(), turn)
+            with pytest.raises(InvalidTransition, match="cursor_ahead"):
+                await open_event_stream(sessions, principal, turn, after="3")
+            stream = await open_event_stream(sessions, principal, turn, page_size=1)
+            assert (await anext(stream)).startswith("id: 1\n")
+            await stream.aclose()
+            live = await open_event_stream(sessions, principal, turn, after=str(snapshot.through_seq), poll_seconds=0.01)
+            async with tx() as repo:
+                assert (await repo.snapshot(turn)).status == "pending"
+                await repo.change_run(
+                    turn, receipt.root_run_id,
+                    RunChange.model_validate({"from": "pending", "to": "running", "revision": 2}),
+                )
+            frame = await asyncio.wait_for(anext(live), 2)
+            assert frame.startswith("id: 3\nevent: run.status_changed\n") and frame.endswith("\n\n")
+            assert json.loads(frame.split("data: ")[1])["data"]["from"] == "pending"
+            await live.aclose()
+            replay = await open_event_stream(sessions, principal, turn, after="99", last_event_id="1", page_size=1)
+            assert (await anext(replay)).startswith("id: 2\n")
+            assert await anext(replay) == frame
+            await replay.aclose()
+
+    asyncio.run(asyncio.wait_for(scenario(), 10))
+
+
 def test_retry_close_and_retention():
     async def scenario():
         async with database() as tx:
@@ -440,6 +480,8 @@ def test_retry_close_and_retention():
                     await repo.finish_attempt(turn, step, failure, retry)
                 await repo.finish_attempt(turn, step, failure, retry, retry_allowed=True)
                 assert await repo.start_attempt(turn, step) == 2
+                snapshot = await repo.snapshot(turn)
+                assert [item.status for item in snapshot.steps[0].attempts] == ["failed", "running"]
                 await repo.finish_attempt(
                     turn,
                     step,
@@ -466,6 +508,13 @@ def test_retry_close_and_retention():
             async with tx() as repo:
                 with pytest.raises(InvalidTransition, match="turn_closed"):
                     await repo.start_attempt(turn, step)
+                final = await repo.snapshot(turn)
+                assert final.status == "completed" and final.through_seq == 14
+                sessions = async_sessionmaker(repo.session.bind)
+                principal = repo.user_id
+            stream = await open_event_stream(sessions, principal, turn, after="12", page_size=1)
+            assert [item.splitlines()[0] async for item in stream] == ["id: 13", "id: 14"]
+            async with tx() as repo:
                 attempts = await repo.session.scalars(
                     select(StepAttempt.status)
                     .where(StepAttempt.step_id == step)
@@ -487,8 +536,13 @@ def test_retry_close_and_retention():
                     await repo.events(turn, after=0, limit=1)
                 assert await repo.lock_command(cmd) == receipt
                 assert (await repo.session.get(Turn, turn)).result["status"] == "completed"
+                assert await repo.snapshot(turn) == final
+            with pytest.raises(InvalidTransition, match="cursor_expired"):
+                await open_event_stream(sessions, principal, turn, after="13")
+            stream = await open_event_stream(sessions, principal, turn, after="14")
+            assert [item async for item in stream] == []
 
-    asyncio.run(scenario())
+    asyncio.run(asyncio.wait_for(scenario(), 10))
 
 
 def test_parallel_steps_and_delegate_constraints():

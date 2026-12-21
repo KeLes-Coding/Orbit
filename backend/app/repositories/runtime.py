@@ -1,6 +1,7 @@
 """Transactional Runtime v1 storage. The caller owns the transaction and authorization."""
 
 import json
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
@@ -22,7 +23,7 @@ from app.models import (
     StepAttempt,
     Turn,
 )
-from app.models.runtime import CheckpointRef
+from app.models.runtime import CheckpointRef, RuntimeOutput
 from app.protocol.commands import Command, CommandReceipt, CreateTurn, ModelSelection
 from app.protocol.common import (
     AttemptStatus,
@@ -57,7 +58,9 @@ from app.protocol.lifecycle import (
     validate_run_transition,
     validate_step_transition,
 )
-from app.protocol.snapshots import Budget
+from app.protocol.snapshots import (
+    ActiveTurnSummary, Budget, MessageSnapshot, RunningAttempt, RunSnapshot, StepSnapshot, TurnSnapshot,
+)
 from app.repositories.conversation import ConversationRepository, MessageRepository
 from app.repositories.llm_config import LLMConfigRepository
 
@@ -670,6 +673,7 @@ class RuntimeRepository:
             conversation_id=conversation.id, parent_message=parent, select_child=selected,
             llm_config_id=UUID(turn.input["llm_config_id"]), provider=provider, model=turn.input["model"],
         )
+        self.session.add(RuntimeOutput(message_id=message.id, run_id=step.run_id))
         if selected:
             await messages.set_conversation_active_leaf(conversation=conversation, message=message)
         await self._emit(
@@ -751,7 +755,110 @@ class RuntimeRepository:
         step.error = change.error.model_dump(mode="json") if change.error else None
         await self._emit(turn, "step.status_changed", change, step.run_id, step.id)
 
+    async def active_turns(self, conversation_id: UUID) -> list[ActiveTurnSummary]:
+        conversation = await ConversationRepository(self.session).get_active(
+            user_id=self.user_id, conversation_id=conversation_id
+        )
+        if conversation is None:
+            raise LookupError("conversation_not_found")
+        rows = (await self.session.execute(
+            select(Turn, Run.status)
+            .join(Run, Run.id == Turn.root_run_id)
+            .where(Turn.user_id == self.user_id, Turn.conversation_id == conversation_id, Turn.closed_at.is_(None))
+            .order_by(Turn.created_at, Turn.id)
+            .with_for_update(of=Turn, read=True)
+            .execution_options(populate_existing=True)
+        )).all()
+        if not rows:
+            return []
+        outputs = await self.session.execute(
+            select(Run.turn_id, Message.id)
+            .join(RuntimeOutput, RuntimeOutput.run_id == Run.id)
+            .join(Message, Message.id == RuntimeOutput.message_id)
+            .where(Run.turn_id.in_([turn.id for turn, _ in rows]), Message.conversation_id == conversation_id)
+            .order_by(Message.sequence_no)
+        )
+        ids: dict[UUID, list[UUID]] = defaultdict(list)
+        for turn_id, message_id in outputs:
+            ids[turn_id].append(message_id)
+        return [ActiveTurnSummary(
+            turn_id=turn.id, root_run_id=turn.root_run_id, status=status,
+            revision=turn.revision, through_seq=turn.through_seq,
+            input_message_id=turn.input_message_id, output_message_ids=tuple(ids[turn.id]),
+            pending_approval_count=0,
+        ) for turn, status in rows]
+
+    async def snapshot(self, turn_id: UUID) -> TurnSnapshot:
+        turn = await self._turn(turn_id, read=True)
+        runs = (await self.session.scalars(
+            select(Run).where(Run.turn_id == turn_id)
+            .order_by(Run.parent_run_id.is_not(None), Run.id).execution_options(populate_existing=True)
+        )).all()
+        steps = (await self.session.scalars(
+            select(Step).join(Run, Run.id == Step.run_id).where(Run.turn_id == turn_id)
+            .order_by(Step.run_id, Step.iteration, Step.id).execution_options(populate_existing=True)
+        )).all()
+        attempts = await self.session.scalars(
+            select(StepAttempt).join(Step).join(Run, Run.id == Step.run_id)
+            .where(Run.turn_id == turn_id).order_by(StepAttempt.step_id, StepAttempt.attempt)
+            .execution_options(populate_existing=True)
+        )
+        by_step: dict[UUID, list[RunningAttempt | AttemptResult]] = defaultdict(list)
+        for row in attempts:
+            schema = RunningAttempt if row.status == "running" else AttemptResult
+            by_step[row.step_id].append(schema.model_validate(row, from_attributes=True))
+        by_run: dict[UUID, list[Usage | None]] = defaultdict(list)
+        step_views = []
+        for step in steps:
+            history = by_step[step.id]
+            if step.kind == "model":
+                by_run[step.run_id].extend(
+                    item.usage if isinstance(item, AttemptResult) else None for item in history
+                )
+            step_views.append(StepSnapshot(
+                **StepIdentity.model_validate(step, from_attributes=True).model_dump(),
+                step_id=step.id, run_id=step.run_id, status=step.status, attempts=tuple(history),
+                output_summary=step.output_summary, error=step.error,
+            ))
+
+        def totals(values: list[Usage | None]) -> Usage:
+            inputs = [item.input_tokens for item in values if item and item.input_tokens is not None]
+            outputs = [item.output_tokens for item in values if item and item.output_tokens is not None]
+            return Usage(
+                input_tokens=sum(inputs) if inputs else None,
+                output_tokens=sum(outputs) if outputs else None,
+                complete=bool(values) and all(item is not None and item.complete for item in values),
+            )
+
+        usage = (Usage.model_validate(turn.result["usage"]) if turn.result else
+                 totals([item for values in by_run.values() for item in values]))
+        run_views = tuple(RunSnapshot(
+            **RunIdentity.model_validate(run, from_attributes=True).model_dump(),
+            turn_id=turn.id, run_id=run.id, status=run.status, budget=Budget.model_validate(turn.budget),
+            usage=usage if run.id == turn.root_run_id else totals(by_run[run.id]),
+            started_at=run.started_at, finished_at=run.finished_at, error=run.error,
+            wait_reason=run.reason if run.status == "waiting" else None, allowed_actions=(),
+        ) for run in runs)
+        outputs = await self.session.execute(
+            select(RuntimeOutput.run_id, Message.id, Message.role, Message.status, Message.content)
+            .join(Run, Run.id == RuntimeOutput.run_id).join(Message, Message.id == RuntimeOutput.message_id)
+            .where(Run.turn_id == turn_id, Message.conversation_id == turn.conversation_id)
+            .order_by(Message.sequence_no)
+        )
+        messages = tuple(MessageSnapshot(
+            run_id=run_id, message_id=message_id, role=role, status=status, content=content,
+        ) for run_id, message_id, role, status, content in outputs)
+        return TurnSnapshot(
+            turn_id=turn.id, root_run_id=turn.root_run_id, status=run_views[0].status,
+            revision=turn.revision, through_seq=turn.through_seq, runs=run_views, steps=tuple(step_views),
+            messages=messages, pending_approvals=(), artifacts=(), usage=usage,
+        )
+
     async def events(self, turn_id: UUID, *, after: int, limit: int) -> EventPage:
+        page, _ = await self.event_batch(turn_id, after=after, limit=limit)
+        return page
+
+    async def event_batch(self, turn_id: UUID, *, after: int, limit: int) -> tuple[EventPage, bool]:
         if type(after) is not int or type(limit) is not int or after < 0 or limit < 1:
             raise ValueError("invalid cursor or limit")
         turn = await self._turn(turn_id, read=True)
@@ -767,7 +874,8 @@ class RuntimeRepository:
         if after < turn.through_seq and (not items or items[0].seq != after + 1):
             raise InvalidTransition("cursor_expired")
         cursor = items[-1].seq if items else after
-        return EventPage(items=items, next_after=cursor, has_more=cursor < turn.through_seq)
+        page = EventPage(items=items, next_after=cursor, has_more=cursor < turn.through_seq)
+        return page, turn.closed_at is not None and not page.has_more
 
     async def prune_events(self) -> None:
         expired = select(Turn.id).where(

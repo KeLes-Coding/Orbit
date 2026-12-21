@@ -123,6 +123,15 @@ class Run(Base):
     error: Mapped[dict | None] = mapped_column(JSONB)
 
 
+class RuntimeOutput(Base):
+    __tablename__ = "runtime_outputs"
+
+    message_id: Mapped[UUID] = mapped_column(
+        ForeignKey("messages.id", ondelete="CASCADE"), primary_key=True
+    )
+    run_id: Mapped[UUID] = mapped_column(ForeignKey("runtime_runs.id", ondelete="CASCADE"), index=True)
+
+
 class CheckpointRef(Base):
     __tablename__ = "runtime_checkpoint_refs"
     __table_args__ = (CheckConstraint("thread_id <> '' AND checkpoint_id <> ''"),)
