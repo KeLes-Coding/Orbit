@@ -433,6 +433,53 @@ python -m pytest tests/test_runtime_repository.py
 
 以上用例使用可重放模拟执行器，不涉及真实模型、外部写入或数据库实例重启。一次关闭不代表执行器只被调用一次。
 
+### 8.9 P1.3.1 最小聊天执行图
+
+Python 3.11+ 在 `backend/` 安装 `python -m pip install -e '.[runtime]'`。LangGraph 为可选依赖，现有聊天不加载此模块。使用 §8.4 的隔离测试库，运行 `python -m pytest tests/test_runtime_acceptance.py -k chat_graph`；未安装 LangGraph 或未配置测试库会跳过。
+
+[run_chat_graph](../backend/app/services/runtime_chat.py) 接收会话工厂、已认证用户 ID、首代 `WorkerLease` 和显式注入的 `client`，异步执行 `START -> model -> END`。仅支持 `chat` 模式的 `new` 首发。以根 Run ID 配置独立 `thread_id`，按 Turn 的输入消息 ID 读取路径，检查会话归属和固定模型是否仍可用。模型调用前释放事务，数据库对象和模型配置不放入图状态。
+
+返回 `LLMCompletion`，助手消息按 §8.12 封存，图本身不提交根终态。接管代次大于 1 时拒绝调用并报告 `chat_recovery_required`。测试使用模拟客户端，不调用外部供应商。
+
+### 8.10 P1.3.2 模型调用记录
+
+首发图以根 Run 内固定的 `chat:model:1` 标识逻辑 Step。调用前在一个短事务中校验租约和输入、创建 Step 并启动 Attempt；提交后才调用模型。再次进入正在执行或已结束的 Step 时拒绝重复调用。调用后在新事务中重新核验租约，记录耗时、Attempt 结果与 Step 状态。用量支持 `input_tokens/output_tokens` 和 `prompt_tokens/completion_tokens`，缺失的数量保留为 `null`。
+
+调用明确失败时记录 `failed`，识别到超时、连接中断或调用任务被取消时记录 `unknown`，两者均以失败 Step 结束且不自动重试。公共错误不含供应商异常原文。若进程崩溃、租约失效或结果事务未提交，已启动的 Attempt 可能仍为 `running`。§8.7 不自动接管已有 Step 的任务，不能根据完成事件重建回答。
+
+### 8.11 P1.3.3 PostgreSQL 检查点
+
+在 `backend/` 使用 Python 3.11+ 安装 `python -m pip install -e '.[runtime]'`。确认 `ORBIT_DATABASE_URL` 指向目标 PostgreSQL 后，部署时依次运行：
+
+```sh
+python -m alembic upgrade head
+python -c 'import asyncio; from app.core.config import settings; from app.services.runtime_checkpoints import setup_checkpoints; asyncio.run(setup_checkpoints(settings.database_url))'
+```
+
+迁移 `20261222_0014` 只管理 `runtime_checkpoint_refs`。第二步需要建 schema 和表权限，由官方保存器在 `orbit_langgraph` 内执行自己的迁移，可重复运行，不在请求中建表。使用 [checkpoint_connection](../backend/app/services/runtime_checkpoints.py) 打开独立连接，显式传给 `run_chat_graph(..., checkpoint_connection=connection)` 启用同步检查点；不传则沿用无检查点模式。
+
+图执行前校验租约并预留 Step，节点内启动 Attempt。每次保存器写入后，在独立的 Orbit 事务中重新校验租约，按 `(run_id, checkpoint_ns)` 更新 `thread_id` 和 `checkpoint_id`。根命名空间为空串。`load_chat_checkpoint` 按用户和 Turn 查引用，再读取精确 ID。两次写入不原子：如出现较新的未登记状态，不自动选取；数据缺失时报错，不自动调用模型。
+
+图状态含 Turn ID 和回答正文，不是公开消息或事件。检查点库按敏感数据保护。删除 Run 会级联删除引用，但不会删除保存器数据；回退 `0014` 会丢失引用，保留独立 schema。保留策略和线程清理仍待接入，首发恢复见 §8.13。隔离库运行 `python -m pytest tests/test_runtime_acceptance.py -k checkpoint` 验证重连、用户隔离和精确读取。
+
+### 8.12 P1.3.4 非流式助手消息封存
+
+模型返回后，在租约保护下锁定 Turn、会话与原输入消息。回答始终挂在 `input_message_id` 下；仅当它仍是当前叶节点且没有选中子节点时，才更新父节点和会话的选中指针。此规则只用于 `new` 首发，不替代后续路径版本校验。
+
+同一事务写入助手消息、`message.created`、`message.finalized`、`attempt.finished` 和 Step 终态。成功时保存正文、模型配置 ID、供应商、模型名及规范化用量；`result_ref` 与 `content_ref` 均为 `message:<UUID>`。失败或结果未知时封存空正文的 `failed` 消息，仅保留脱敏错误，不产生成功结果引用。消息与事件不写入私有推理或供应商原始元数据。非流式路径不发 `message.delta`。
+
+封存失败时整个输出事务回滚，先前提交的 Attempt 可能仍为 `running`。封存成功后最终图检查点仍可能写入失败，不得据此重新调用模型。运行 `python -m pytest tests/test_runtime_acceptance.py -k chat_graph` 验证分支隔离、消息引用、失败与回滚。
+
+### 8.13 P1.3.5 首发聊天恢复与故障验收
+
+[recover_chat_graph](../backend/app/services/runtime_chat.py) 是独立的内部恢复入口，不由通用 Worker 自动调度。调用方须重新授权，提供已认证主体、Turn ID、服务端 Agent ID 和版本，以及 §8.11 的检查点连接。仅领取租约已过期、根仍为 `running` 且已有首发模型 Step 的普通聊天。领取时递增代次，活跃、已关闭、已中断或版本不匹配的任务返回 `None`。
+
+1. 核对模型 Step、最新 Attempt、成功结果引用、同一根 Run 的封存事件、助手消息归属、父节点、模型及用量。未结束的 Attempt 结算为 `unknown`，不重放模型请求。
+2. 按登记的完整引用读取原线程。若检查点仍停在模型节点，用 `aupdate_state(..., as_node="model")` 写入已保存的回答；若已结束且与回答一致，直接复用。恢复入口不接收模型客户端，不生成第二条消息。
+3. 确认图已结束且正文一致后，使用原用量提交 `completed` 和一次 `turn.closed`。结果无法证明、引用缺失或正文冲突则进入 `interrupted`，不关闭 Turn。数据库故障继续抛出，待租约过期后可重新核对。
+
+在隔离库执行 `python -m pytest tests/test_runtime_acceptance.py -k chat_graph`。故障用例覆盖消息已提交但最终检查点写入失败、最终检查点已存在、输出事务回滚和正文冲突。仅适用于单模型非流式首发，不负责工具副作用或 `interrupted` 后的人工恢复。
+
 <a id="legacy-runtime"></a>
 
 ## 附录 A：现有协议与状态机

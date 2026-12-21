@@ -294,6 +294,7 @@ class MessageRepository:
         source_message_id: UUID | None = None,
         revision_type: str = "normal",
         idempotency_key: str | None = None,
+        select_child: bool = True,
     ) -> Message:
         # 先写入 streaming 占位；它也是树上的普通 child，可被取消、重发或切换。
         sequence_no = await ConversationRepository(self.session).allocate_message_sequence_no(conversation_id)
@@ -314,7 +315,7 @@ class MessageRepository:
         )
         self.session.add(message)
         await self.session.flush()
-        if parent_message is not None:
+        if parent_message is not None and select_child:
             # assistant 生成后成为当前 user 节点选中的 child。
             parent_message.active_child_message_id = message.id
             await self.session.flush()

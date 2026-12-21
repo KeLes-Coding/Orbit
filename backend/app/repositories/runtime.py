@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
     Conversation,
+    LLMConfig,
     Message,
     Run,
     RuntimeEvent,
@@ -21,20 +22,25 @@ from app.models import (
     StepAttempt,
     Turn,
 )
+from app.models.runtime import CheckpointRef
 from app.protocol.commands import Command, CommandReceipt, CreateTurn, ModelSelection
 from app.protocol.common import (
     AttemptStatus,
+    ErrorDetail,
     FailurePolicy,
     ProtocolModel,
     RunStatus,
     StepKind,
     StepStatus,
+    Usage,
 )
 from app.protocol.events import (
     AttemptResult,
     AttemptStart,
     Event,
     EventPage,
+    FinalMessage,
+    MessageIdentity,
     RunChange,
     RunIdentity,
     StepChange,
@@ -52,8 +58,11 @@ from app.protocol.lifecycle import (
     validate_step_transition,
 )
 from app.protocol.snapshots import Budget
+from app.repositories.conversation import ConversationRepository, MessageRepository
+from app.repositories.llm_config import LLMConfigRepository
 
 EVENT = TypeAdapter(Event)
+CHAT_MODEL_CALL_KEY = "chat:model:1"
 
 
 def _digest(command: Command) -> str:
@@ -306,11 +315,163 @@ class RuntimeRepository:
                 turn.id, turn.root_run_id,
                 RunChange.model_validate({"from": "pending", "to": "running", "revision": turn.revision + 1}),
             )
+        return await self._assign_lease(turn, owner, ttl)
+
+    async def _assign_lease(self, turn: Turn, owner: UUID, ttl: timedelta) -> WorkerLease:
         turn.lease_expires_at = await self.session.scalar(select(func.clock_timestamp() + ttl))
         turn.lease_generation += 1
         turn.lease_owner = owner
         await self.session.flush()
         return WorkerLease(turn.id, turn.root_run_id, owner, turn.lease_generation, turn.revision)
+
+    async def claim_chat_recovery(
+        self, turn_id: UUID, owner: UUID, ttl: timedelta, *, agent_id: str, agent_revision: str
+    ) -> WorkerLease | None:
+        if ttl <= timedelta(0) or self.lease is not None:
+            raise ValueError("invalid_claim")
+        turn = await self.session.scalar(
+            select(Turn)
+            .join(Run, Run.id == Turn.root_run_id)
+            .join(Step, Step.run_id == Run.id)
+            .where(
+                Turn.id == turn_id, Turn.user_id == self.user_id, Turn.closed_at.is_(None),
+                Turn.trigger == "chat", Turn.input["operation"].astext == "new",
+                Turn.input["chat_mode"].astext == "chat",
+                Turn.lease_expires_at <= func.statement_timestamp(), Run.status == "running",
+                Run.agent_id == agent_id, Run.agent_revision == agent_revision,
+                Step.call_key == CHAT_MODEL_CALL_KEY, Step.kind == "model",
+            )
+            .with_for_update(of=Turn, skip_locked=True)
+            .execution_options(populate_existing=True)
+        )
+        if turn is None:
+            return None
+        return await self._assign_lease(turn, owner, ttl)
+
+    async def reconcile_chat_attempt(self) -> tuple[str, Usage] | None:
+        if self.lease is None or self.lease.generation < 2:
+            raise LeaseLost("lease_required")
+        turn = await self._turn(self.lease.turn_id)
+        step = await self.session.scalar(select(Step).where(
+            Step.run_id == turn.root_run_id, Step.call_key == CHAT_MODEL_CALL_KEY
+        ))
+        if step is None:
+            return None
+        attempt = await self._latest(step)
+        if attempt is None:
+            return None
+        if attempt.status == "running" and step.status == "running":
+            error = ErrorDetail(code="model_outcome_unknown", message="Model outcome unknown", retryable=False)
+            elapsed = datetime.now(timezone.utc) - attempt.started_at
+            await self.finish_attempt(
+                turn.id, step.id,
+                AttemptResult(attempt=attempt.attempt, status="unknown", error=error,
+                              duration_ms=max(0, int(elapsed.total_seconds() * 1000))),
+                StepChange.model_validate({"from": "running", "to": "failed", "error": error}),
+            )
+            return None
+        if step.status != "completed" or attempt.status != "completed" or not attempt.result_ref:
+            return None
+        try:
+            message_id = UUID(attempt.result_ref.removeprefix("message:"))
+        except ValueError:
+            return None
+        if attempt.result_ref != f"message:{message_id}" or not attempt.usage:
+            return None
+        sealed = await self.session.scalar(select(RuntimeEvent.event_id).where(
+            RuntimeEvent.turn_id == turn.id,
+            RuntimeEvent.run_id == turn.root_run_id,
+            RuntimeEvent.type == "message.finalized",
+            RuntimeEvent.data["message_id"].astext == str(message_id),
+            RuntimeEvent.data["content_ref"].astext == attempt.result_ref,
+            RuntimeEvent.data["status"].astext == "completed",
+        ))
+        if sealed is None:
+            return None
+        message = await self.session.scalar(
+            select(Message).join(Conversation, Conversation.id == Message.conversation_id).where(
+                Conversation.user_id == self.user_id, Conversation.archived_at.is_(None),
+                Message.id == message_id, Message.conversation_id == turn.conversation_id,
+                Message.parent_message_id == turn.input_message_id, Message.role == "assistant",
+                Message.status == "completed", Message.model == turn.input["model"],
+                Message.llm_config_id == UUID(turn.input["llm_config_id"]),
+            )
+        )
+        if message is None or not message.content or message.token_usage != attempt.usage:
+            return None
+        try:
+            usage = Usage.model_validate(attempt.usage)
+        except ValueError:
+            return None
+        return message.content, usage
+
+    async def chat_context(self, turn_id: UUID) -> tuple[LLMConfig, list[Message], str]:
+        if self.lease is None:
+            raise LeaseLost("lease_required")
+        turn = await self._turn(turn_id)
+        if self.lease.root_run_id != turn.root_run_id:
+            raise LeaseLost("lease_lost")
+        if turn.lease_generation != 1:
+            raise InvalidTransition("chat_recovery_required")
+        if (
+            turn.trigger != "chat"
+            or turn.input.get("operation") != "new"
+            or turn.input.get("chat_mode") != "chat"
+            or turn.conversation_id is None
+            or turn.input_message_id is None
+        ):
+            raise InvalidTransition("unsupported_chat_input")
+        conversation = await ConversationRepository(self.session).get_active(
+            user_id=self.user_id, conversation_id=turn.conversation_id
+        )
+        if conversation is None:
+            raise LookupError("conversation_not_found")
+        messages = await MessageRepository(self.session).list_path_to_message(
+            conversation_id=conversation.id, message_id=turn.input_message_id
+        )
+        if (
+            not messages
+            or messages[-1].id != turn.input_message_id
+            or messages[-1].role != "user"
+            or messages[-1].status != "completed"
+        ):
+            raise LookupError("message_not_found")
+        config = await LLMConfigRepository(self.session).get_active(
+            user_id=self.user_id, config_id=UUID(turn.input["llm_config_id"])
+        )
+        if config is None or not config.is_enabled:
+            raise LookupError("llm_config_not_found")
+        model = turn.input["model"]
+        if not model or model not in config.models:
+            raise InvalidTransition("model_unavailable")
+        if await self.session.scalar(select(Step.id).where(
+            Step.run_id == turn.root_run_id, Step.call_key == CHAT_MODEL_CALL_KEY
+        )):
+            raise InvalidTransition("chat_recovery_required")
+        return config, messages, model
+
+    async def save_checkpoint_ref(self, thread_id: str, checkpoint_ns: str, checkpoint_id: str) -> None:
+        if self.lease is None:
+            raise LeaseLost("lease_required")
+        turn = await self._turn(self.lease.turn_id)
+        if self.lease.root_run_id != turn.root_run_id or thread_id != str(turn.root_run_id):
+            raise InvalidTransition("checkpoint_thread_mismatch")
+        await self.session.merge(CheckpointRef(
+            run_id=turn.root_run_id, thread_id=thread_id,
+            checkpoint_ns=checkpoint_ns, checkpoint_id=checkpoint_id,
+        ))
+        await self.session.flush()
+
+    async def checkpoint_ref(self, turn_id: UUID, namespace: str = "") -> dict[str, str]:
+        turn = await self._turn(turn_id, read=True)
+        ref = await self.session.get(CheckpointRef, (turn.root_run_id, namespace))
+        if ref is None or ref.thread_id != str(turn.root_run_id):
+            raise LookupError("checkpoint_ref_not_found")
+        return {
+            "thread_id": ref.thread_id,
+            "checkpoint_ns": ref.checkpoint_ns,
+            "checkpoint_id": ref.checkpoint_id,
+        }
 
     async def renew_lease(self, ttl: timedelta) -> None:
         if self.lease is None or ttl <= timedelta(0):
@@ -466,6 +627,70 @@ class RuntimeRepository:
         self.session.add(StepAttempt(step_id=step_id, attempt=number, started_at=at))
         await self.session.flush()
         return number
+
+    async def finish_chat_attempt(
+        self,
+        step_id: UUID,
+        result: AttemptResult,
+        *,
+        provider: str,
+        content: str | None,
+    ) -> None:
+        if self.lease is None:
+            raise LeaseLost("lease_required")
+        turn = await self._turn(self.lease.turn_id)
+        step = await self._step(turn, step_id)
+        if (
+            step.run_id != turn.root_run_id
+            or step.call_key != CHAT_MODEL_CALL_KEY
+            or step.status != "running"
+            or turn.trigger != "chat"
+            or turn.conversation_id is None
+            or turn.input_message_id is None
+        ):
+            raise InvalidTransition("invalid_chat_step")
+        completed = result.status == "completed"
+        if (completed and not content) or (not completed and result.error is None):
+            raise InvalidTransition("invalid_chat_output")
+        conversation = await ConversationRepository(self.session).get_active(
+            user_id=self.user_id, conversation_id=turn.conversation_id, for_update=True
+        )
+        if conversation is None:
+            raise LookupError("conversation_not_found")
+        messages = MessageRepository(self.session)
+        parent = await messages.get_by_id_for_update(
+            conversation_id=conversation.id, message_id=turn.input_message_id
+        )
+        if parent is None or parent.role != "user":
+            raise LookupError("message_not_found")
+        selected = (
+            conversation.active_leaf_message_id == parent.id and parent.active_child_message_id is None
+        )
+        message = await messages.create_assistant_placeholder(
+            conversation_id=conversation.id, parent_message=parent, select_child=selected,
+            llm_config_id=UUID(turn.input["llm_config_id"]), provider=provider, model=turn.input["model"],
+        )
+        if selected:
+            await messages.set_conversation_active_leaf(conversation=conversation, message=message)
+        await self._emit(
+            turn, "message.created", MessageIdentity(message_id=message.id, role="assistant"), step.run_id
+        )
+        ref = f"message:{message.id}"
+        if completed:
+            await messages.complete_assistant_message(
+                message=message, content=content or "",
+                token_usage=result.usage.model_dump() if result.usage else {}, response_metadata={},
+            )
+            result = result.model_copy(update={"result_ref": ref})
+        else:
+            assert result.error is not None
+            await messages.fail_assistant_message(message=message, error=result.error.message)
+        await self._emit(
+            turn, "message.finalized",
+            FinalMessage(message_id=message.id, status=message.status, content_ref=ref), step.run_id,
+        )
+        change = StepChange.model_validate({"from": "running", "to": message.status, "error": result.error})
+        await self.finish_attempt(turn.id, step.id, result, change)
 
     async def finish_attempt(
         self,
