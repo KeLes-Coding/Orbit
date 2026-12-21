@@ -1,5 +1,11 @@
 # Orbit
 
+## Versioning
+
+See the [changelog](./CHANGELOG.md) for the current target and historical
+baseline, and the [release guide](./docs/versioning.md) for version checks
+and the manual release process.
+
 ## Quick Start
 
 ### Requirements
