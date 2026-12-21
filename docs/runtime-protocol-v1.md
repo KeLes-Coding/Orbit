@@ -397,6 +397,42 @@ ORBIT_DATABASE_URL="${ORBIT_TEST_DATABASE_URL:?}" python -m alembic upgrade head
 python -m pytest tests/test_runtime_repository.py
 ```
 
+### 8.5 P1.2.1 内部命令受理
+
+[accept_turn](../backend/app/services/runtime.py) 使用独立事务。调用方从认证上下文提供主体，从服务端提供 Agent 版本、预算和必需的 `authorize` 授权检查。检查须只读，不提交事务；拒绝时抛出异常。授权成功后才查重，重放不重新选择模型或绑定附件。
+
+支持 `api`、`schedule` 和聊天 `new`。首发锁定并绑定未过期的待绑定附件，创建会话和用户消息，实际配置和模型写入 Turn 输入，回执摘要仍基于原命令。`send`、`edit`、`regenerate` 尚不支持。当前只写到 `pending` 根 Run，不创建助手占位，不提供可靠派发或 HTTP `202`。运行 `python -m pytest tests/test_runtime_acceptance.py`；数据库用例沿用 §8.4 的隔离库要求。
+
+### 8.6 P1.2.2 根任务首发 Outbox
+
+迁移 `20261222_0012` 创建 `runtime_outbox`，并补入未关闭且根 Run 仍为 `pending` 的 Turn。升级时暂停旧写入方，迁移后再启动新代码。`create_turn` 在受理事务内写入首发记录，主键为 `turn_id`，不复制输入。回执重放不重新入队。
+
+调用方在短事务内用 `RuntimeRepository.lock_next_dispatch()` 按用户、入队时间和 Turn ID 扫描，跳过其他事务已锁定的任务。无通知也可扫描；只读取不会出队。根 Run 经 `change_run` 从 `pending` 转为运行、取消或失败时，同一事务移除记录。回滚释放锁并恢复记录。不得持锁执行外部调用。
+
+首发队列只覆盖启动前的恢复。提交 `running` 后崩溃的处理见 §8.7。未开放 HTTP `202`。
+
+### 8.7 P1.2.3 可重放根任务 Worker
+
+暂停旧写入方并执行 `alembic upgrade head`（`20261222_0013`）。Turn 新增租约持有者、过期时间和接管代次。旧 `running` 任务没有租约，不猜测其恢复点；降级前先停止 Worker 并排空任务，降级会删除租约。
+
+[RuntimeWorker](../backend/app/services/runtime_worker.py) 由调用方显式构造，传入会话工厂、用户、`agent_id`、`agent_revision` 和异步 `execute(lease) -> Usage`。`run_once()` 尝试处理一个任务；`run(stop)` 循环扫描，设置 `asyncio.Event` 后不再领取新任务。未挂载到 FastAPI，也不自动消费现有聊天。
+
+- 首次领取在同一事务内锁定 Turn、启动根 Run、移除 Outbox 并写入租约。执行期间不持数据库锁，默认租期 30 秒，每 10 秒用独立事务续期。时间以 PostgreSQL 为准。
+- 仅注册可安全重放的无步骤执行器。过期接管要求用户、Agent 和版本匹配，根仍为 `running` 且无 Step。接管递增代次，不改变控制版本，不重复发布启动事件。已创建 Step、外部写入结果未知或依赖检查点的执行不得使用此重放路径。
+- Worker 写入必须绑定领取时的 `WorkerLease`。锁定 Turn 后校验身份、代次与有效期。取消先提交会撤销租约，迟到结果被拒绝；`cancelling` 仍需控制方收敛。执行器异常封存为 `failed`，进程中断则等待租约过期。执行器可能被调用多次，不保证外部操作恰好一次。
+
+### 8.8 P1.2.4 Worker 故障验收
+
+`run(stop)` 遇到 SQLAlchemy 标记为失效的连接、连接错误或异步超时时，记录警告并等待一个轮询间隔，再按数据库状态扫描。不会直接重交旧结果。单次入口 `run_once()` 仍向调用方报告连接异常；未标记连接失效的数据库错误不会被轮询循环吞掉。
+
+在 §8.4 的隔离 PostgreSQL 库迁移到 `head` 后，于 `backend/` 执行 `python -m pytest tests/test_runtime_repository.py -k 'competing or disconnect'`：
+
+- 四个 Worker 竞争同一首发任务，仅一个执行器取得第一代租约。
+- 独立子进程在领取提交后硬退出。四个 Worker 等待租约自然过期，仅一个以第二代接管，日志不重复启动或关闭。
+- 模拟执行器返回前断开专用池的连接，首次结果写入失败。轮询恢复后执行器再次运行，最终只关闭一次。
+
+以上用例使用可重放模拟执行器，不涉及真实模型、外部写入或数据库实例重启。一次关闭不代表执行器只被调用一次。
+
 <a id="legacy-runtime"></a>
 
 ## 附录 A：现有协议与状态机

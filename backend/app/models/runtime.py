@@ -33,6 +33,13 @@ class Turn(Base):
         ),
         CheckConstraint("trigger IN ('chat', 'api', 'schedule')"),
         CheckConstraint("revision > 0 AND through_seq >= 0"),
+        CheckConstraint(
+            "lease_generation >= 0 AND ((lease_owner IS NULL AND lease_expires_at IS NULL) OR "
+            "(lease_owner IS NOT NULL AND lease_expires_at IS NOT NULL AND lease_generation > 0))",
+            name="ck_turn_lease",
+        ),
+        Index("ix_turn_lease", "user_id", "lease_expires_at",
+              postgresql_where=text("lease_expires_at IS NOT NULL")),
         Index(
             "ix_turn_active",
             "user_id",
@@ -56,9 +63,22 @@ class Turn(Base):
     budget: Mapped[dict] = mapped_column(JSONB)
     revision: Mapped[int] = mapped_column(BigInteger, server_default="1")
     through_seq: Mapped[int] = mapped_column(BigInteger, server_default="0")
+    lease_owner: Mapped[UUID | None]
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    lease_generation: Mapped[int] = mapped_column(BigInteger, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     result: Mapped[dict | None] = mapped_column(JSONB)
+
+
+class RuntimeOutbox(Base):
+    __tablename__ = "runtime_outbox"
+    __table_args__ = (Index("ix_runtime_outbox_ready", "created_at", "turn_id"),)
+
+    turn_id: Mapped[UUID] = mapped_column(
+        ForeignKey("runtime_turns.id", ondelete="CASCADE"), primary_key=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class Run(Base):

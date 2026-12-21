@@ -1,12 +1,13 @@
 """Transactional Runtime v1 storage. The caller owns the transaction and authorization."""
 
 import json
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from uuid import UUID, uuid4
 
 from pydantic import TypeAdapter
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import and_, delete, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
@@ -14,12 +15,13 @@ from app.models import (
     Message,
     Run,
     RuntimeEvent,
+    RuntimeOutbox,
     RuntimeReceipt,
     Step,
     StepAttempt,
     Turn,
 )
-from app.protocol.commands import Command, CommandReceipt, CreateTurn
+from app.protocol.commands import Command, CommandReceipt, CreateTurn, ModelSelection
 from app.protocol.common import (
     AttemptStatus,
     FailurePolicy,
@@ -59,10 +61,24 @@ def _digest(command: Command) -> str:
     return sha256(data.encode()).hexdigest()
 
 
+@dataclass(frozen=True)
+class WorkerLease:
+    turn_id: UUID
+    root_run_id: UUID
+    owner: UUID
+    generation: int
+    revision: int
+
+
+class LeaseLost(InvalidTransition):
+    pass
+
+
 class RuntimeRepository:
-    def __init__(self, session: AsyncSession, user_id: UUID) -> None:
+    def __init__(self, session: AsyncSession, user_id: UUID, *, lease: WorkerLease | None = None) -> None:
         self.session = session
         self.user_id = user_id
+        self.lease = lease
 
     async def lock_command(self, command: Command) -> CommandReceipt | None:
         # Serialize even the first submission, before a receipt or conversation exists.
@@ -100,7 +116,7 @@ class RuntimeRepository:
         await self.session.flush()
         return receipt
 
-    async def _turn(self, turn_id: UUID, *, read: bool = False) -> Turn:
+    async def _turn(self, turn_id: UUID, *, read: bool = False, cancel: bool = False) -> Turn:
         statement = (
             select(Turn)
             .where(Turn.id == turn_id, Turn.user_id == self.user_id)
@@ -110,6 +126,17 @@ class RuntimeRepository:
         turn = await self.session.scalar(statement)
         if turn is None:
             raise LookupError("turn_not_found")
+        if not read and self.lease is not None:
+            if (
+                self.lease.turn_id != turn.id
+                or self.lease.owner != turn.lease_owner
+                or self.lease.generation != turn.lease_generation
+                or turn.lease_expires_at is None
+                or turn.lease_expires_at <= await self.session.scalar(select(func.clock_timestamp()))
+            ):
+                raise LeaseLost("lease_lost")
+        elif not read and turn.lease_owner is not None and not cancel:
+            raise LeaseLost("lease_required")
         if not read and turn.closed_at is not None:
             raise InvalidTransition("turn_closed")
         return turn
@@ -171,6 +198,7 @@ class RuntimeRepository:
         budget: Budget,
         conversation_id: UUID | None = None,
         input_message_id: UUID | None = None,
+        model_selection: ModelSelection | None = None,
     ) -> CommandReceipt:
         existing = await self.lock_command(command)
         if existing is not None:
@@ -203,6 +231,11 @@ class RuntimeRepository:
             parent_run_id=None,
             parent_step_id=None,
         )
+        turn_input = request.model_dump(mode="json")["input"]
+        if model_selection is not None:
+            if request.trigger != "chat" or not model_selection.llm_config_id or not model_selection.model:
+                raise ValueError("invalid chat model selection")
+            turn_input.update(model_selection.model_dump(mode="json"))
         turn = Turn(
             id=uuid4(),
             user_id=self.user_id,
@@ -210,7 +243,7 @@ class RuntimeRepository:
             conversation_id=conversation_id,
             input_message_id=input_message_id,
             trigger=request.trigger,
-            input=request.model_dump(mode="json")["input"],
+            input=turn_input,
             budget=budget.model_dump(mode="json"),
         )
         self.session.add(turn)
@@ -226,7 +259,65 @@ class RuntimeRepository:
             ),
         )
         await self._insert_run(turn, turn.root_run_id, identity)
+        self.session.add(RuntimeOutbox(turn_id=turn.id))
         return await self.save_receipt(command, turn.id)
+
+    async def lock_next_dispatch(self) -> Turn | None:
+        return await self.session.scalar(
+            select(Turn)
+            .join(RuntimeOutbox, RuntimeOutbox.turn_id == Turn.id)
+            .join(Run, Run.id == Turn.root_run_id)
+            .where(Turn.user_id == self.user_id, Turn.closed_at.is_(None), Run.status == "pending")
+            .order_by(RuntimeOutbox.created_at, RuntimeOutbox.turn_id)
+            .limit(1)
+            .with_for_update(of=(Turn, RuntimeOutbox), skip_locked=True)
+            .execution_options(populate_existing=True)
+        )
+
+    async def claim_root(
+        self, owner: UUID, ttl: timedelta, *, agent_id: str, agent_revision: str
+    ) -> WorkerLease | None:
+        if ttl <= timedelta(0) or self.lease is not None:
+            raise ValueError("invalid_claim")
+        pending = and_(Run.status == "pending", RuntimeOutbox.turn_id.is_not(None))
+        expired = and_(
+            Run.status == "running",
+            Turn.lease_expires_at <= func.statement_timestamp(),
+            ~select(Step.id).where(Step.run_id == Run.id).exists(),
+        )
+        turn = await self.session.scalar(
+            select(Turn)
+            .join(Run, Run.id == Turn.root_run_id)
+            .outerjoin(RuntimeOutbox, RuntimeOutbox.turn_id == Turn.id)
+            .where(
+                Turn.user_id == self.user_id, Turn.closed_at.is_(None),
+                Run.agent_id == agent_id, Run.agent_revision == agent_revision,
+                or_(pending, expired),
+            )
+            .order_by(Turn.created_at, Turn.id)
+            .limit(1)
+            .with_for_update(of=Turn, skip_locked=True)
+            .execution_options(populate_existing=True)
+        )
+        if turn is None:
+            return None
+        if turn.lease_owner is None:
+            await self.change_run(
+                turn.id, turn.root_run_id,
+                RunChange.model_validate({"from": "pending", "to": "running", "revision": turn.revision + 1}),
+            )
+        turn.lease_expires_at = await self.session.scalar(select(func.clock_timestamp() + ttl))
+        turn.lease_generation += 1
+        turn.lease_owner = owner
+        await self.session.flush()
+        return WorkerLease(turn.id, turn.root_run_id, owner, turn.lease_generation, turn.revision)
+
+    async def renew_lease(self, ttl: timedelta) -> None:
+        if self.lease is None or ttl <= timedelta(0):
+            raise ValueError("invalid_renewal")
+        turn = await self._turn(self.lease.turn_id)
+        turn.lease_expires_at = await self.session.scalar(select(func.clock_timestamp() + ttl))
+        await self.session.flush()
 
     async def _insert_run(self, turn: Turn, run_id: UUID, identity: RunIdentity) -> None:
         self.session.add(Run(id=run_id, turn_id=turn.id, **identity.model_dump()))
@@ -269,7 +360,7 @@ class RuntimeRepository:
         *,
         result: TurnResult | None = None,
     ) -> None:
-        turn = await self._turn(turn_id)
+        turn = await self._turn(turn_id, cancel=change.to == RunStatus.CANCELLING)
         run = await self._run(turn, run_id)
         if change.previous != run.status or change.revision != turn.revision + 1:
             raise InvalidTransition("revision_conflict")
@@ -291,6 +382,11 @@ class RuntimeRepository:
             runnable_path=bool(statuses & {"pending", "running", "retrying"}),
         )
         validate_run_transition(change.previous, change.to, facts)
+        if run_id == turn.root_run_id and change.to != RunStatus.RUNNING:
+            turn.lease_owner = None
+            turn.lease_expires_at = None
+        if run_id == turn.root_run_id and change.previous == RunStatus.PENDING:
+            await self.session.execute(delete(RuntimeOutbox).where(RuntimeOutbox.turn_id == turn.id))
         turn.revision = change.revision
         run.status = change.to.value
         run.reason = change.reason

@@ -1,4 +1,5 @@
 import asyncio
+import multiprocessing
 import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -9,8 +10,9 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.models import Run, StepAttempt, Turn, User
+from app.models import Run, RuntimeOutbox, StepAttempt, Turn, User
 from app.protocol.commands import CreateTurn
+from app.protocol.common import Usage
 from app.protocol.events import (
     AttemptResult,
     RunChange,
@@ -21,7 +23,8 @@ from app.protocol.events import (
 )
 from app.protocol.lifecycle import InvalidTransition
 from app.protocol.snapshots import Budget
-from app.repositories.runtime import RuntimeRepository
+from app.repositories.runtime import LeaseLost, RuntimeRepository
+from app.services.runtime_worker import RuntimeWorker
 
 URL = os.getenv("ORBIT_TEST_DATABASE_URL")
 pytestmark = pytest.mark.skipif(not URL, reason="requires migrated ORBIT_TEST_DATABASE_URL")
@@ -67,6 +70,301 @@ async def database():
         async with sessions.begin() as session:
             await session.execute(delete(User).where(User.id.in_(users)))
         await engine.dispose()
+
+
+def _crash_after_claim(user_id):
+    async def crash(lease):
+        os._exit(73)
+
+    engine = create_async_engine(URL)
+    worker = RuntimeWorker(
+        async_sessionmaker(engine), user_id, agent_id="test", agent_revision="v1",
+        execute=crash, ttl=timedelta(seconds=1),
+    )
+    asyncio.run(worker.run_once())
+
+
+@pytest.mark.parametrize("crash", [False, True])
+def test_competing_workers_commit_one_result(crash):
+    async def scenario():
+        async with database() as tx:
+            async with tx() as repo:
+                receipt = await repo.create_turn(command(), agent_revision="v1", budget=BUDGET)
+                user_id = repo.user_id
+                sessions = async_sessionmaker(repo.session.bind)
+
+            if crash:
+                process = multiprocessing.get_context("spawn").Process(
+                    target=_crash_after_claim, args=(user_id,)
+                )
+                process.start()
+                try:
+                    await asyncio.to_thread(process.join, 15)
+                    assert process.exitcode == 73
+                finally:
+                    if process.is_alive():
+                        process.kill()
+                        await asyncio.to_thread(process.join)
+                    process.close()
+                async with tx() as repo:
+                    turn = await repo.session.get(Turn, receipt.turn_id)
+                    assert turn.lease_generation == 1 and turn.result is None
+                    assert await repo.session.get(RuntimeOutbox, turn.id) is None
+
+            calls = []
+            stop = asyncio.Event()
+
+            async def execute(lease):
+                calls.append((lease.turn_id, lease.generation))
+                stop.set()
+                return Usage(input_tokens=1, output_tokens=2, complete=True)
+
+            workers = [
+                RuntimeWorker(sessions, user_id, agent_id="test", agent_revision="v1", execute=execute)
+                for _ in range(4)
+            ]
+            await asyncio.wait_for(asyncio.gather(*(
+                worker.run(stop, poll_seconds=0.05) for worker in workers
+            )), timeout=8)
+            assert calls == [(receipt.turn_id, 2 if crash else 1)]
+            async with tx() as repo:
+                turn = await repo.session.get(Turn, receipt.turn_id)
+                assert turn.result["status"] == "completed" and turn.lease_owner is None
+                page = await repo.events(receipt.turn_id, after=0, limit=10)
+                assert [item.type for item in page.items] == [
+                    "turn.created", "run.created", "run.status_changed", "run.status_changed", "turn.closed",
+                ]
+
+    asyncio.run(scenario())
+
+
+def test_worker_recovers_from_disconnect_before_completion():
+    async def scenario():
+        async with database() as tx:
+            async with tx() as repo:
+                receipt = await repo.create_turn(command(), agent_revision="v1", budget=BUDGET)
+                user_id = repo.user_id
+            engine = create_async_engine(URL, pool_size=1, max_overflow=0, pool_pre_ping=False)
+            stop = asyncio.Event()
+            calls = []
+
+            async def execute(lease):
+                calls.append(lease.generation)
+                if lease.generation == 1:
+                    async with engine.connect() as connection:
+                        raw = await connection.get_raw_connection()
+                        driver = raw.driver_connection
+                    driver.terminate()
+                else:
+                    stop.set()
+                return Usage(input_tokens=1, output_tokens=1, complete=True)
+
+            worker = RuntimeWorker(
+                async_sessionmaker(engine), user_id, agent_id="test", agent_revision="v1",
+                execute=execute, ttl=timedelta(seconds=1),
+            )
+            try:
+                await asyncio.wait_for(worker.run(stop, poll_seconds=0.05), timeout=6)
+                assert calls == [1, 2]
+                async with tx() as repo:
+                    turn = await repo.session.get(Turn, receipt.turn_id)
+                    assert turn.result["status"] == "completed" and turn.lease_generation == 2
+                    page = await repo.events(receipt.turn_id, after=0, limit=10)
+                    assert [item.type for item in page.items].count("turn.closed") == 1
+            finally:
+                await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_worker_failure_or_cancellation_wins(cancel):
+    async def scenario():
+        async with database() as tx:
+            async with tx() as repo:
+                receipt = await repo.create_turn(command(), agent_revision="v1", budget=BUDGET)
+                sessions = async_sessionmaker(repo.session.bind)
+                user_id = repo.user_id
+
+            async def execute(lease):
+                if not cancel:
+                    raise RuntimeError("private executor details")
+                async with tx() as controller:
+                    await controller.change_run(
+                        lease.turn_id, lease.root_run_id,
+                        RunChange.model_validate({"from": "running", "to": "cancelling", "revision": 3}),
+                    )
+                return Usage(input_tokens=0, output_tokens=0, complete=True)
+
+            worker = RuntimeWorker(sessions, user_id, agent_id="test", agent_revision="v1", execute=execute)
+            assert await worker.run_once() is not cancel
+            assert not await worker.run_once()
+            async with tx() as repo:
+                turn = await repo.session.get(Turn, receipt.turn_id)
+                root = await repo.session.get(Run, receipt.root_run_id)
+                assert turn.lease_owner is None and turn.lease_expires_at is None
+                if cancel:
+                    assert root.status == "cancelling" and turn.closed_at is None
+                else:
+                    assert root.status == "failed" and turn.result["status"] == "failed"
+                    assert root.error["code"] == "executor_failed"
+                    assert "private executor details" not in str(root.error)
+
+    asyncio.run(scenario())
+
+
+def test_worker_crash_heartbeat_and_takeover():
+    async def scenario():
+        async with database() as tx:
+            async with tx() as repo:
+                receipt = await repo.create_turn(command(), agent_revision="v1", budget=BUDGET)
+                sessions = async_sessionmaker(repo.session.bind, expire_on_commit=False)
+                user_id = repo.user_id
+            started = asyncio.Event()
+            stop = asyncio.Event()
+            calls = []
+
+            async def execute(lease):
+                calls.append(lease.generation)
+                if lease.generation == 1:
+                    started.set()
+                    await stop.wait()
+                stop.set()
+                return Usage(input_tokens=1, output_tokens=2, complete=True)
+
+            def worker():
+                return RuntimeWorker(
+                    sessions, user_id, agent_id="test", agent_revision="v1", execute=execute,
+                    ttl=timedelta(seconds=1),
+                )
+
+            first = asyncio.create_task(worker().run(stop))
+            try:
+                await asyncio.wait_for(started.wait(), timeout=3)
+                async with tx() as repo:
+                    initial = (await repo.session.get(Turn, receipt.turn_id)).lease_expires_at
+                await asyncio.sleep(1.1)
+                async with tx() as repo:
+                    assert (await repo.session.get(Turn, receipt.turn_id)).lease_expires_at > initial
+                assert not await worker().run_once()
+            finally:
+                first.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await first
+            async with tx() as repo:
+                await repo.session.execute(update(Turn).where(Turn.id == receipt.turn_id).values(
+                    lease_expires_at=datetime.now(timezone.utc) - timedelta(seconds=5)
+                ))
+            await asyncio.wait_for(worker().run(stop), timeout=3)
+            assert calls == [1, 2]
+            async with tx() as repo:
+                turn = await repo.session.get(Turn, receipt.turn_id)
+                assert turn.result["status"] == "completed" and turn.lease_owner is None
+                assert turn.lease_generation == 2 and turn.lease_expires_at is None
+                page = await repo.events(turn.id, after=0, limit=10)
+                assert [item.type for item in page.items] == [
+                    "turn.created", "run.created", "run.status_changed", "run.status_changed", "turn.closed",
+                ]
+
+    asyncio.run(scenario())
+
+
+def test_lease_takeover_fences_old_generation():
+    async def scenario():
+        async with database() as tx:
+            owner = uuid4()
+            ttl = timedelta(seconds=30)
+
+            async def claim(repo, revision="v1"):
+                return await repo.claim_root(owner, ttl, agent_id="test", agent_revision=revision)
+
+            async with tx() as repo:
+                receipt = await repo.create_turn(command(), agent_revision="v1", budget=BUDGET)
+            async with tx() as repo:
+                assert await claim(repo, "v2") is None
+                first = await claim(repo)
+                assert first and first.generation == 1
+                async with tx() as rival:
+                    assert await claim(rival) is None
+            async with tx() as repo:
+                assert await claim(repo) is None
+                await RuntimeRepository(repo.session, repo.user_id, lease=first).renew_lease(ttl)
+                await repo.session.execute(update(Turn).where(Turn.id == receipt.turn_id).values(
+                    lease_expires_at=datetime.now(timezone.utc) - ttl
+                ))
+            async with tx() as repo:
+                with pytest.raises(LeaseLost):
+                    await RuntimeRepository(repo.session, repo.user_id, lease=first).renew_lease(ttl)
+                second = await claim(repo)
+                assert second and second.generation == 2 and second.revision == first.revision
+            async with tx() as repo:
+                stale = RuntimeRepository(repo.session, repo.user_id, lease=first)
+                with pytest.raises(LeaseLost):
+                    await stale.change_run(first.turn_id, first.root_run_id, RunChange.model_validate(
+                        {"from": "running", "to": "completed", "revision": 3}
+                    ))
+                page = await repo.events(receipt.turn_id, after=0, limit=10)
+                assert [item.type for item in page.items] == ["turn.created", "run.created", "run.status_changed"]
+
+    asyncio.run(scenario())
+
+
+def test_dispatch_survives_lost_notification_and_rollback():
+    async def scenario():
+        async with database() as tx:
+            request = command()
+            async with tx() as repo:
+                receipt = await repo.create_turn(request, agent_revision="v1", budget=BUDGET)
+                async with tx() as other:
+                    assert await other.lock_next_dispatch() is None
+            async with tx(1) as other_user:
+                assert await other_user.lock_next_dispatch() is None
+            with pytest.raises(RuntimeError, match="lost worker"):
+                async with tx() as repo:
+                    turn = await repo.lock_next_dispatch()
+                    assert turn and turn.id == receipt.turn_id
+                    async with tx() as other:
+                        assert await other.lock_next_dispatch() is None
+                    await repo.change_run(
+                        turn.id, turn.root_run_id,
+                        RunChange.model_validate({"from": "pending", "to": "running", "revision": 2}),
+                    )
+                    raise RuntimeError("lost worker")
+            async with tx() as repo:
+                turn = await repo.lock_next_dispatch()
+                assert turn and turn.id == receipt.turn_id and turn.revision == 1
+                await repo.change_run(
+                    turn.id, turn.root_run_id,
+                    RunChange.model_validate({"from": "pending", "to": "running", "revision": 2}),
+                )
+            async with tx() as repo:
+                assert await repo.create_turn(request, agent_revision="v1", budget=BUDGET) == receipt
+                assert await repo.session.get(RuntimeOutbox, receipt.turn_id) is None
+                assert await repo.lock_next_dispatch() is None
+
+    asyncio.run(scenario())
+
+
+def test_cancel_pending_root_removes_dispatch():
+    async def scenario():
+        async with database() as tx:
+            async with tx() as repo:
+                receipt = await repo.create_turn(command(), agent_revision="v1", budget=BUDGET)
+                assert await repo.session.get(RuntimeOutbox, receipt.turn_id) is not None
+                await repo.change_run(
+                    receipt.turn_id,
+                    receipt.root_run_id,
+                    RunChange.model_validate({"from": "pending", "to": "cancelled", "revision": 2}),
+                    result=TurnResult.model_validate({
+                        "status": "cancelled", "revision": 2, "warnings": [],
+                        "usage": {"input_tokens": None, "output_tokens": None, "complete": False},
+                    }),
+                )
+            async with tx() as repo:
+                assert await repo.session.get(RuntimeOutbox, receipt.turn_id) is None
+                assert await repo.lock_next_dispatch() is None
+
+    asyncio.run(scenario())
 
 
 def test_concurrent_acceptance_and_isolation():
