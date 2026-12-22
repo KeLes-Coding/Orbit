@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import logging
+from uuid import UUID
 
 from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -103,10 +104,17 @@ async def cli() -> None:
     mode.add_argument("--check", action="store_true", help="Check readiness without claiming tasks")
     mode.add_argument("--setup-checkpoints", action="store_true", help="Initialize checkpoint tables and exit")
     mode.add_argument("--run", action="store_true", help="Check readiness and consume chat tasks")
+    mode.add_argument("--preview-prune", type=UUID, metavar="USER_ID", help="Count up to 100 expired chat turns")
+    mode.add_argument("--prune", type=UUID, metavar="USER_ID", help="Purge expired chat events and checkpoints")
     args = parser.parse_args()
     try:
         await check_runtime(setup=args.setup_checkpoints)
-        if args.run or not (args.check or args.setup_checkpoints):
+        principal = args.preview_prune or args.prune
+        if principal is not None:
+            async with AsyncSessionLocal.begin() as session:
+                count = await RuntimeRepository(session, principal).prune_chat_history(apply=args.prune is not None)
+            print(f"{'Pruned' if args.prune else 'Eligible'} chat turns: {count}")
+        elif args.run or not (args.check or args.setup_checkpoints):
             await main()
     finally:
         await engine.dispose()

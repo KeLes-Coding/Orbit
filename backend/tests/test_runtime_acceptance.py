@@ -143,6 +143,29 @@ def test_model_validation_before_writes():
     session.add.assert_not_called()
 
 
+def test_stream_batch_flushes_while_provider_is_idle():
+    from app.services.llm_client import LLMStreamChunk
+    from app.services.runtime_chat import _stream_batches
+
+    async def exercise():
+        resume = asyncio.Event()
+
+        async def source():
+            yield LLMStreamChunk(content_delta="first")
+            yield LLMStreamChunk(content_delta="waiting")
+            await resume.wait()
+            yield LLMStreamChunk(content_delta="last")
+
+        batches = _stream_batches(source())
+        assert [part.content_delta for part in await anext(batches)] == ["first"]
+        waiting = await asyncio.wait_for(anext(batches), timeout=2)
+        assert [part.content_delta for part in waiting] == ["waiting"]
+        resume.set()
+        assert [part.content_delta async for batch in batches for part in batch] == ["last"]
+
+    asyncio.run(exercise())
+
+
 async def _checkpoint_roundtrip(sessions, principal, lease, client):
     pytest.importorskip("langgraph.checkpoint.postgres.aio")
     from langgraph.checkpoint.base import empty_checkpoint
@@ -331,6 +354,7 @@ def test_chat_graph_uses_leased_input_and_pinned_model(outcome):
                         partial = await RuntimeRepository(session, principal).snapshot(receipt.turn_id)
                         assert partial.messages[0].content == "ans" and partial.messages[0].status == "streaming"
                     if outcome == "disconnect":
+                        yield LLMStreamChunk(content_delta="w")
                         raise ConnectionError("private upstream error")
                     if outcome == "missing_end":
                         return
@@ -340,7 +364,9 @@ def test_chat_graph_uses_leased_input_and_pinned_model(outcome):
                                 "version": 1, "command_id": uuid4(), "type": "turn.cancel",
                                 "turn_id": receipt.turn_id, "expected_revision": 2, "data": {"reason": "stop"},
                             }))
-                    yield LLMStreamChunk(content_delta="wer", finish_reason="stop")
+                    yield LLMStreamChunk(content_delta="w")
+                    yield LLMStreamChunk(content_delta="e")
+                    yield LLMStreamChunk(content_delta="r", finish_reason="stop")
                     yield LLMStreamChunk(token_usage={"prompt_tokens": 4, "completion_tokens": 2})
 
                 client.stream.side_effect = stream
@@ -374,7 +400,8 @@ def test_chat_graph_uses_leased_input_and_pinned_model(outcome):
                             assert "display one" not in page.model_dump_json() + view.model_dump_json()
                             assert "private" not in page.model_dump_json() + view.model_dump_json()
                             if outcome in ("disconnect", "missing_end"):
-                                assert view.status == "failed" and view.messages[0].content == "ans"
+                                expected = "answ" if outcome == "disconnect" else "ans"
+                                assert view.status == "failed" and view.messages[0].content == expected
                                 assert view.messages[0].status == "partial"
                                 assert view.steps[0].attempts[0].status == "unknown"
                                 break
@@ -384,12 +411,32 @@ def test_chat_graph_uses_leased_input_and_pinned_model(outcome):
                                 assert view.steps[0].attempts[0].status == "unknown"
                                 break
                             assert view.status == "completed" and view.messages[0].content == "answer"
+                            assert [delta.delta for delta in deltas if delta.channel == "content"] == ["ans", "wer"]
                             assert view.usage.input_tokens == 4 and view.usage.output_tokens == 2
                             output_id = view.messages[0].message_id
                             selected = await session.get(Conversation, receipt.conversation_id)
                             assert selected.active_leaf_message_id == output_id
                             revision = selected.path_revision
                     assert client.stream.call_count == len(threads)
+                    if outcome == "dispatch":
+                        async with sessions.begin() as session:
+                            repo = RuntimeRepository(session, principal)
+                            assert await repo.prune_chat_history() == 0
+                            expired = await session.get(Turn, receipt.turn_id)
+                            expired.closed_at = datetime.now(timezone.utc) - timedelta(days=8)
+                            await session.flush()
+                            assert await RuntimeRepository(session, uuid4()).prune_chat_history(apply=True) == 0
+                            assert await repo.prune_chat_history() == 1
+                            assert await repo.checkpoint_ref(receipt.turn_id)
+                            assert await repo.prune_chat_history(apply=True) == 1
+                            assert await repo.prune_chat_history(apply=True) == 0
+                            assert (await repo.snapshot(receipt.turn_id)).messages[0].content == "answer"
+                            with pytest.raises(LookupError):
+                                await repo.checkpoint_ref(receipt.turn_id)
+                        async with checkpoint_connection(URL) as connection:
+                            saver = AsyncPostgresSaver(connection)
+                            assert await saver.aget_tuple({"configurable": {"thread_id": str(threads[-1])}}) is None
+                            assert await saver.aget_tuple({"configurable": {"thread_id": str(threads[0])}})
                 finally:
                     async with checkpoint_connection(URL) as connection:
                         for thread in threads:

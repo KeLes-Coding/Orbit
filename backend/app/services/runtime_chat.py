@@ -1,6 +1,8 @@
 """Single-model graph for a leased Runtime chat turn."""
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import aclosing
 from datetime import timedelta
 from time import monotonic_ns
 from typing import TYPE_CHECKING, TypedDict
@@ -12,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.protocol.common import ErrorDetail, Usage
 from app.protocol.events import AttemptResult, RunChange, StepIdentity, TurnResult
 from app.repositories.runtime import CHAT_MODEL_CALL_KEY, RuntimeRepository, WorkerLease
-from app.services.llm_client import LLMClient, LLMCompletion
+from app.services.llm_client import LLMClient, LLMCompletion, LLMStreamChunk
 
 if TYPE_CHECKING:
     from psycopg import AsyncConnection
@@ -28,6 +30,51 @@ class ChatOutput(TypedDict):
 
 class ChatState(ChatInput, ChatOutput):
     pass
+
+
+async def _stream_batches(source: AsyncIterator[LLMStreamChunk]):
+    loop = asyncio.get_running_loop()
+    batch: list[LLMStreamChunk] = []
+    started = thinking = False
+    deadline = 0.0
+    pending = None
+    try:
+        while True:
+            if pending is None:
+                pending = asyncio.ensure_future(anext(source))
+            if batch:
+                remaining = deadline - loop.time()
+                if remaining <= 0 or not (await asyncio.wait({pending}, timeout=remaining))[0]:
+                    yield batch
+                    batch = []
+                    continue
+            try:
+                chunk = await pending
+            except StopAsyncIteration:
+                if batch:
+                    yield batch
+                return
+            except Exception:
+                if batch:
+                    yield batch
+                raise
+            finally:
+                pending = None
+            if not batch:
+                deadline = loop.time() + 0.05
+            batch.append(chunk)
+            signal = chunk.reasoning_delta or chunk.reasoning_summary_delta or chunk.display_reasoning_delta
+            if (not started and chunk.content_delta) or (not thinking and signal) or len(batch) >= 64:
+                started = started or bool(chunk.content_delta)
+                thinking = thinking or bool(signal)
+                yield batch
+                batch = []
+    finally:
+        if pending is not None:
+            pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
+        if hasattr(source, "aclose"):
+            await source.aclose()
 
 
 def _usage(completion: LLMCompletion) -> Usage:
@@ -101,22 +148,29 @@ async def run_chat_graph(
                 usage = {}
                 finish_reason = None
                 thinking = False
-                async for chunk in client.stream(config=config, messages=messages, model=selected):
-                    usage.update(chunk.token_usage)
-                    finish_reason = chunk.finish_reason or finish_reason
-                    summary = chunk.reasoning_summary_delta
-                    display = chunk.display_reasoning_delta if config.provider == "deepseek" else ""
-                    if not parts and (display or summary or (chunk.reasoning_delta and not thinking)):
+                source = client.stream(config=config, messages=messages, model=selected)
+                async with aclosing(_stream_batches(source)) as batches:
+                    async for batch in batches:
+                        for chunk in batch:
+                            usage.update(chunk.token_usage)
+                            finish_reason = chunk.finish_reason or finish_reason
+                        content = "".join(chunk.content_delta for chunk in batch)
+                        summary = "".join(chunk.reasoning_summary_delta for chunk in batch)
+                        display = ""
+                        if config.provider == "deepseek":
+                            display = "".join(chunk.display_reasoning_delta for chunk in batch)
+                        signal = not thinking and any(chunk.reasoning_delta for chunk in batch)
+                        record = not parts and (display or summary or signal)
+                        if not record and not content:
+                            continue
                         async with sessions.begin() as session:
                             repo = RuntimeRepository(session, user_id, lease=lease)
-                            await repo.record_thinking(step_id, config.provider, summary, display)
-                        thinking = True
-                    if not chunk.content_delta:
-                        continue
-                    async with sessions.begin() as session:
-                        repo = RuntimeRepository(session, user_id, lease=lease)
-                        await repo.append_chat(step_id, config.provider, chunk.content_delta)
-                    parts.append(chunk.content_delta)
+                            if record:
+                                await repo.record_thinking(step_id, config.provider, summary, display)
+                                thinking = True
+                            if content:
+                                await repo.append_chat(step_id, config.provider, content)
+                                parts.append(content)
                 if config.provider == "deepseek" and not finish_reason:
                     raise ConnectionError("missing_stream_end")
                 if finish_reason in {"length", "content_filter", "insufficient_system_resource", "tool_calls"}:

@@ -1026,6 +1026,34 @@ class RuntimeRepository:
         page = EventPage(items=items, next_after=cursor, has_more=cursor < turn.through_seq)
         return page, turn.closed_at is not None and not page.has_more
 
+    async def prune_chat_history(self, *, apply: bool = False) -> int:
+        candidates = select(Turn.id, Turn.root_run_id).where(
+            Turn.user_id == self.user_id,
+            Turn.trigger == "chat", Turn.input["chat_mode"].astext == "chat",
+            Turn.closed_at <= func.now() - timedelta(days=7),
+            or_(
+                select(RuntimeEvent.turn_id).where(RuntimeEvent.turn_id == Turn.id).exists(),
+                select(CheckpointRef.run_id).where(CheckpointRef.run_id == Turn.root_run_id).exists(),
+                text("EXISTS (SELECT 1 FROM orbit_langgraph.checkpoints "
+                     "WHERE thread_id = CAST(runtime_turns.root_run_id AS text))"),
+            ),
+        ).order_by(Turn.closed_at, Turn.id).limit(100)
+        if apply:
+            candidates = candidates.with_for_update(skip_locked=True)
+        rows = (await self.session.execute(candidates)).all()
+        if not apply or not rows:
+            return len(rows)
+        roots = [row.root_run_id for row in rows]
+        threads = [str(root) for root in roots]
+        for table in ("checkpoint_writes", "checkpoint_blobs", "checkpoints"):
+            await self.session.execute(
+                text(f"DELETE FROM orbit_langgraph.{table} WHERE thread_id = ANY(CAST(:threads AS text[]))"),
+                {"threads": threads},
+            )
+        await self.session.execute(delete(CheckpointRef).where(CheckpointRef.run_id.in_(roots)))
+        await self.session.execute(delete(RuntimeEvent).where(RuntimeEvent.turn_id.in_([row.id for row in rows])))
+        return len(rows)
+
     async def prune_events(self) -> None:
         expired = select(Turn.id).where(
             Turn.user_id == self.user_id, Turn.closed_at <= func.now() - timedelta(days=7)
