@@ -8,7 +8,7 @@ interface ChatComposerProps {
   setDraft: (text: string) => void
   isSending: boolean
   onSend: () => void
-  onStop: () => void
+  onStop?: () => void
   onClearError: () => void
   errorMessage?: string
   isAuthenticated: boolean
@@ -184,7 +184,7 @@ export function ChatComposer({
           >
             <Paperclip className="h-4 w-4" />
           </button>
-          {isSending ? (
+          {onStop ? (
             <button
               type="button"
               className="send-button stop-button"

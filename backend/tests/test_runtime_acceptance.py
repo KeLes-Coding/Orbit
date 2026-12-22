@@ -35,6 +35,18 @@ def new_chat(**fields):
     })
 
 
+def test_chat_execution_only_exposes_runtime_routes():
+    from app.main import app
+
+    paths = app.openapi()["paths"]
+    assert any(path.endswith("/runtime/v1/commands") for path in paths)
+    assert any(path.endswith("/runtime/v1/turns/{turn_id}/stream") for path in paths)
+    chats = [path for path in paths if "/conversations/" in path]
+    assert any(path.endswith("/switch") for path in chats)
+    assert any(path.endswith("/fork") for path in chats)
+    assert not any("stream" in path or path.endswith("/cancel") for path in chats)
+
+
 def test_authorization_precedes_replay_and_chat_writes():
     sessions = MagicMock()
     session = sessions.begin.return_value.__aenter__.return_value
@@ -249,6 +261,13 @@ def test_chat_graph_uses_leased_input_and_pinned_model(outcome):
                 sessions, principal, new_chat(), authorize=AsyncMock(), agent_revision="v1", budget=BUDGET
             )
             if outcome in ("dispatch", "stop"):
+                from app.repositories.conversation import ConversationRepository
+
+                async with sessions.begin() as session:
+                    conversations = ConversationRepository(session)
+                    assert (await conversations.list_active(principal))[0].has_active_run
+                    detail = await conversations.get_active(user_id=principal, conversation_id=receipt.conversation_id)
+                    assert detail is not None and detail.has_active_run
                 pytest.importorskip("langgraph.checkpoint.postgres")
                 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
@@ -287,6 +306,7 @@ def test_chat_graph_uses_leased_input_and_pinned_model(outcome):
                         await dispatch_chat(sessions, URL, client)
                         async with sessions.begin() as session:
                             view = await RuntimeRepository(session, principal).snapshot(receipt.turn_id)
+                            assert not (await ConversationRepository(session).list_active(principal))[0].has_active_run
                             if outcome == "stop":
                                 assert view.status == "cancelled" and not view.messages
                                 assert view.steps[0].attempts[0].status == "unknown"

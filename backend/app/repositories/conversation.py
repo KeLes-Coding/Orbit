@@ -4,9 +4,25 @@ from uuid import UUID
 
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import with_expression
 
 from app.models.conversation import Conversation
 from app.models.message import Message
+from app.models.runtime import Turn
+
+
+def _active_conversations(user_id: UUID):
+    active = select(Turn.id).where(
+        Turn.conversation_id == Conversation.id,
+        Turn.user_id == user_id,
+        Turn.closed_at.is_(None),
+    ).exists()
+    return (
+        select(Conversation)
+        .where(Conversation.user_id == user_id, Conversation.archived_at.is_(None))
+        .options(with_expression(Conversation.has_active_run, active))
+        .execution_options(populate_existing=True)
+    )
 
 
 class ConversationRepository:
@@ -16,11 +32,7 @@ class ConversationRepository:
 
     async def list_active(self, user_id: UUID) -> list[Conversation]:
         # 会话列表按最近更新时间倒序，符合聊天产品的常见展示方式。
-        statement = (
-            select(Conversation)
-            .where(Conversation.user_id == user_id, Conversation.archived_at.is_(None))
-            .order_by(Conversation.updated_at.desc())
-        )
+        statement = _active_conversations(user_id).order_by(Conversation.updated_at.desc())
         result = await self.session.execute(statement)
         return list(result.scalars().all())
 
@@ -32,11 +44,7 @@ class ConversationRepository:
         for_update: bool = False,
     ) -> Conversation | None:
         # 会话读取带 user_id，确保用户只能访问自己的会话。
-        statement = select(Conversation).where(
-            Conversation.id == conversation_id,
-            Conversation.user_id == user_id,
-            Conversation.archived_at.is_(None),
-        )
+        statement = _active_conversations(user_id).where(Conversation.id == conversation_id)
         if for_update:
             statement = statement.with_for_update()
         result = await self.session.execute(statement)

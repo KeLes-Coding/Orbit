@@ -3,7 +3,6 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { authApi } from '@/api/auth'
 import { getStoredToken, setStoredToken, clearStoredToken } from '@/api/client'
-import { streamManager } from '@/lib/streamManager'
 import { useOrbitStore } from '@/stores/useOrbitStore'
 import type { RegisterPayload } from '@/api/types'
 
@@ -115,13 +114,16 @@ export function useAuth() {
   }
 
   const logout = () => {
-    streamManager.abortAll()
+    for (const key of Object.keys(sessionStorage)) {
+      if (key.startsWith('orbit.regenerate:')) sessionStorage.removeItem(key)
+    }
     clearStoredToken()
     logoutStore()
     setErrorMessage('')
     queryClient.removeQueries({ queryKey: ['user'] })
     queryClient.removeQueries({ queryKey: ['conversations'] })
     queryClient.removeQueries({ queryKey: ['messages'] })
+    queryClient.removeQueries({ queryKey: ['runtime'] })
     queryClient.removeQueries({ queryKey: ['llm-configs'] })
     queryClient.removeQueries({ queryKey: ['health'] })
   }
