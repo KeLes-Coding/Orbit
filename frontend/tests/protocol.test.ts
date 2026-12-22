@@ -6,6 +6,20 @@ import { readFrames } from "../src/api/sse";
 import { runtimeApi, visibleTurn, watchTurn } from "../src/api/runtime";
 import type { ActiveTurnSummary } from "../src/protocol";
 
+test("chat commands accept reasoning levels and bound thinking budgets", () => {
+  const command = {
+    version: 1, type: "turn.create", command_id: "2a43aeb1-0485-4e32-8b69-4e802757280c",
+    data: { agent_id: "chat", trigger: "chat", input: { operation: "new", content: "hello" } },
+  };
+  const valid = (params: object) => isProtocol("Command", {
+    ...command, data: { ...command.data, input: { ...command.data.input, ...params } },
+  });
+  assert.ok(valid({ reasoning: "high" }));
+  assert.ok(valid({ reasoning: "budget", thinking_budget: 2048 }));
+  assert.equal(valid({ reasoning: "unknown" }), false);
+  assert.equal(valid({ reasoning: "budget", thinking_budget: 8192 }), false);
+});
+
 test("only one unambiguous visible turn may be resumed or stopped", () => {
   const pending: ActiveTurnSummary = {
     turn_id: "first", root_run_id: "root", input_message_id: "user", output_message_ids: [],

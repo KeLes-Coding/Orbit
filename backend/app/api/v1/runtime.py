@@ -64,8 +64,9 @@ def runtime_errors():
     except LookupError as exc:
         raise HTTPException(404, "not_found") from exc
     except ValueError as exc:
-        if str(exc) == "model_unavailable":
-            raise HTTPException(422, "model_unavailable") from exc
+        if str(exc) in {"model_unavailable", "unsupported_reasoning", "invalid_thinking_budget",
+                        "invalid_reasoning_profile", "invalid_reasoning_profiles", "invalid_provider_options"}:
+            raise HTTPException(422, str(exc)) from exc
         if str(exc) != "invalid cursor":
             raise
         raise HTTPException(422, "invalid_cursor") from exc

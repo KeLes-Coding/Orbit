@@ -69,7 +69,10 @@ export interface Message {
   updated_at?: string
 }
 
+export type ReasoningOptions = Pick<import('../protocol/types').NewChat, 'reasoning' | 'thinking_budget'>
+
 export interface LlmConfig {
+  reasoning_capabilities?: Record<string, { profile: string; choices: NonNullable<ReasoningOptions['reasoning']>[] }>
   id: string
   user_id: string
   name: string
@@ -86,6 +89,7 @@ export interface LlmConfig {
 }
 
 export interface LlmProvider {
+  reasoning_profiles?: string[]
   id: string
   name: string
   requires_api_key: boolean

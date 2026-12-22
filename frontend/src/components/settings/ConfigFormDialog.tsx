@@ -146,6 +146,24 @@ export function ConfigFormDialog({
     }
   }, [form.provider_options])
 
+  const profiles = useMemo(() => {
+    try {
+      const values = JSON.parse(form.provider_options || "{}")?.reasoning_profiles
+      return values && typeof values === "object" && !Array.isArray(values) ? values : {}
+    } catch { return {} }
+  }, [form.provider_options])
+
+  function updateProfile(model: string, value: string) {
+    const options = parseProviderOptions()
+    if (!options) return
+    const updated = { ...profiles, [model]: value }
+    if (!value) delete updated[model]
+    if (Object.keys(updated).length) options.reasoning_profiles = updated
+    else delete options.reasoning_profiles
+    setForm(prev => ({ ...prev, provider_options: JSON.stringify(options, null, 2) }))
+    setFormError("")
+  }
+
   const formatProviderOptions = useCallback(() => {
     setFormError("")
     const parsed = parseProviderOptions()
@@ -311,6 +329,29 @@ export function ConfigFormDialog({
               onFetch={fetchModels}
             />
           </div>
+
+          {form.models.length > 0 && selectedProvider?.reasoning_profiles && (
+            <fieldset className="flex min-w-0 flex-col gap-2">
+              <legend className="mb-2 text-sm font-medium">Thinking capabilities</legend>
+              {form.models.map(model => (
+                <label key={model} className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                  <span className="break-all">{model}</span>
+                  <select aria-label={`Thinking capability for ${model}`} value={profiles[model] ?? ""}
+                    className="rounded-md border bg-background px-2 py-1"
+                    onChange={event => updateProfile(model, event.target.value)}>
+                    <option value="">Auto</option>
+                    {selectedProvider.reasoning_profiles?.map(profile => (
+                      <option key={profile} value={profile}>{({
+                        none: "Not supported", fixed: "Always on", deepseek: "DeepSeek levels",
+                        effort: "Low / Medium / High", qwen: "Qwen on / off", ollama: "Ollama on / off",
+                        anthropic: "Token budget",
+                      } as Record<string, string>)[profile] ?? profile}</option>
+                    ))}
+                  </select>
+                </label>
+              ))}
+            </fieldset>
+          )}
 
           {/* Provider Options */}
           <div className="flex flex-col gap-1.5">

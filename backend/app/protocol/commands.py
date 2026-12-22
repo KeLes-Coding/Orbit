@@ -10,6 +10,8 @@ from .lifecycle import RUN_TRANSITIONS, InvalidTransition
 class ModelSelection(ProtocolModel):
     llm_config_id: UUID | None = None
     model: Text | None = None
+    reasoning: Literal["off", "on", "low", "medium", "high", "max", "budget"] | None = None
+    thinking_budget: int | None = Field(default=None, strict=True, ge=1024, le=7168)
 
 
 class Question(ModelSelection):

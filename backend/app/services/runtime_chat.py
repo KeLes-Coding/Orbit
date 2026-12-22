@@ -105,10 +105,11 @@ async def run_chat_graph(
                     usage.update(chunk.token_usage)
                     finish_reason = chunk.finish_reason or finish_reason
                     summary = chunk.reasoning_summary_delta
-                    if not parts and (summary or (chunk.reasoning_delta and not thinking)):
+                    display = chunk.display_reasoning_delta if config.provider == "deepseek" else ""
+                    if not parts and (display or summary or (chunk.reasoning_delta and not thinking)):
                         async with sessions.begin() as session:
                             repo = RuntimeRepository(session, user_id, lease=lease)
-                            await repo.record_thinking(step_id, config.provider, summary)
+                            await repo.record_thinking(step_id, config.provider, summary, display)
                         thinking = True
                     if not chunk.content_delta:
                         continue

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import type { CSSProperties } from "react"
 import { ArrowDown } from "lucide-react"
 import type { Message } from "@/api/types"
@@ -31,8 +31,6 @@ export function MessageList({
   const scrollParentRef = useRef<HTMLElement | null>(null)
   const messageRefs = useRef<Map<string, HTMLDivElement>>(new Map())
   const isPinnedToBottomRef = useRef(true)
-  const isProgrammaticScrollRef = useRef(false)
-  const rafIdRef = useRef<number | null>(null)
   const activeRoundIdRef = useRef<string | null>(null)
   const [activeRoundId, setActiveRoundId] = useState<string | null>(null)
   const [isPinnedToBottom, setIsPinnedToBottom] = useState(true)
@@ -58,6 +56,7 @@ export function MessageList({
         latestMessage.status,
         latestMessage.content?.length ?? 0,
         latestMessage.reasoning_content?.length ?? 0,
+        String(latestMessage.response_metadata?.reasoning_summary ?? "").length,
       ].join(":")
     : "empty"
 
@@ -67,29 +66,14 @@ export function MessageList({
     return scrollParentRef.current
   }
 
-  const updatePinnedState = () => {
-    const el = getScrollParent()
-    if (!el) return true
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
-    const threshold = isSending ? 88 : 120
-    const isNearBottom = distanceFromBottom <= threshold
-    isPinnedToBottomRef.current = isNearBottom
-    setIsPinnedToBottom(isNearBottom)
-    return isNearBottom
+  const setPinned = (pinned: boolean) => {
+    isPinnedToBottomRef.current = pinned
+    setIsPinnedToBottom(pinned)
   }
 
-  const scrollToBottom = (smooth = false) => {
+  const scrollToBottom = () => {
     const el = getScrollParent()
-    if (!el) return
-    isProgrammaticScrollRef.current = true
-    if (smooth) {
-      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" })
-    } else {
-      el.scrollTop = el.scrollHeight
-    }
-    requestAnimationFrame(() => {
-      isProgrammaticScrollRef.current = false
-    })
+    if (el) el.scrollTop = el.scrollHeight
   }
 
   const setActiveRound = (roundId: string | null) => {
@@ -126,8 +110,7 @@ export function MessageList({
     const target = messageRefs.current.get(roundId)
     if (!scrollParent || !target) return
 
-    isPinnedToBottomRef.current = false
-    setIsPinnedToBottom(false)
+    setPinned(false)
     const parentRect = scrollParent.getBoundingClientRect()
     const targetRect = target.getBoundingClientRect()
     scrollParent.scrollTo({
@@ -140,50 +123,28 @@ export function MessageList({
   useEffect(() => {
     const scrollParent = getScrollParent()
     if (!scrollParent) return
+    const handleWheel = (event: WheelEvent) => {
+      if (event.deltaY < 0 && scrollParent.scrollTop > 0 && !event.ctrlKey) setPinned(false)
+    }
     const handleScroll = () => {
-      if (isProgrammaticScrollRef.current) {
-        updateActiveRound()
-        return
-      }
-      updatePinnedState()
+      const distance = scrollParent.scrollHeight - scrollParent.scrollTop - scrollParent.clientHeight
+      setPinned(distance <= 1)
       updateActiveRound()
     }
-    handleScroll()
+    scrollParent.addEventListener("wheel", handleWheel, { passive: true })
     scrollParent.addEventListener("scroll", handleScroll, { passive: true })
-    return () => scrollParent.removeEventListener("scroll", handleScroll)
+    return () => {
+      scrollParent.removeEventListener("wheel", handleWheel)
+      scrollParent.removeEventListener("scroll", handleScroll)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rounds])
 
-  /* Only keep following the stream while the user remains near the bottom. */
-  useEffect(() => {
-    if (isPinnedToBottomRef.current) {
-      if (rafIdRef.current !== null) {
-        cancelAnimationFrame(rafIdRef.current)
-      }
-      rafIdRef.current = requestAnimationFrame(() => {
-        scrollToBottom()
-        rafIdRef.current = null
-      })
-    }
+  useLayoutEffect(() => {
+    if (isPinnedToBottomRef.current) scrollToBottom()
     updateActiveRound()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [latestMessageKey, messages.length])
-
-  useEffect(() => {
-    return () => {
-      if (rafIdRef.current !== null) {
-        cancelAnimationFrame(rafIdRef.current)
-      }
-    }
-  }, [])
-
-  /* Scroll to bottom on first load */
-  useEffect(() => {
-    if (messages.length > 0) {
-      scrollToBottom()
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
 
   /* Check if a round separator should be shown between two messages */
   const shouldShowSeparator = (current: Message & { paragraphs?: string[] }, prev: Message & { paragraphs?: string[] } | null) => {
@@ -287,8 +248,7 @@ export function MessageList({
           className="scroll-bottom-btn"
           aria-label="Scroll to bottom"
           onClick={() => {
-            isPinnedToBottomRef.current = true
-            setIsPinnedToBottom(true)
+            setPinned(true)
             scrollToBottom()
           }}
         >

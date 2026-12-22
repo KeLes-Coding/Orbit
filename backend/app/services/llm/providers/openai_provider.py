@@ -61,7 +61,7 @@ class OpenAICompatibleProvider(BaseLLMProvider):
             raise LLMProviderError("OpenAI-compatible provider 需要配置 base_url")
 
         options = self.parse_provider_options(config.provider_options, default_timeout=60)
-        client = AsyncOpenAI(api_key=api_key, base_url=base_url, timeout=options.timeout)
+        client = AsyncOpenAI(api_key=api_key, base_url=base_url, timeout=options.timeout, max_retries=0)
         request_kwargs: dict[str, Any] = {
             "model": model,
             "messages": [self._to_openai_message(message) for message in messages],
@@ -155,6 +155,8 @@ class OpenAICompatibleProvider(BaseLLMProvider):
             content_delta=content_delta,
             reasoning_delta=reasoning_delta,
             reasoning_summary_delta=self._coerce_text(self._get_field(delta, "reasoning_summary")),
+            display_reasoning_delta=(self._coerce_text(self._get_field(delta, "reasoning_content"))
+                                     if provider == "deepseek" else ""),
             token_usage=self._extract_usage(getattr(chunk, "usage", None)),
             response_metadata=response_metadata,
             finish_reason=str(finish_reason) if finish_reason is not None else None,

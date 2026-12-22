@@ -1569,6 +1569,12 @@ textarea:disabled {
   letter-spacing: 0.02em;
 }
 
+.thinking-time {
+  margin-bottom: 8px;
+  color: var(--ink-muted);
+  font-size: 13px;
+}
+
 .reasoning-block {
   position: relative;
   margin: 0 0 16px;
@@ -1719,6 +1725,23 @@ textarea:disabled {
 
 .composer textarea::placeholder {
   color: var(--line-strong);
+}
+
+.composer-thinking {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink-muted);
+  font-size: 13px;
+}
+
+.composer-thinking select {
+  background: var(--color-surface, transparent);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 3px 6px;
 }
 
 .composer-actions {

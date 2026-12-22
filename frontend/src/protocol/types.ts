@@ -50,6 +50,8 @@ export interface ChatRequest {
 export interface NewChat {
   llm_config_id?: string | null;
   model?: string | null;
+  reasoning?: ("off" | "on" | "low" | "medium" | "high" | "max" | "budget") | null;
+  thinking_budget?: number | null;
   content?: string;
   file_ids?: string[];
   operation: "new";
@@ -63,6 +65,8 @@ export interface SendChat {
   expected_path_revision: number;
   llm_config_id?: string | null;
   model?: string | null;
+  reasoning?: ("off" | "on" | "low" | "medium" | "high" | "max" | "budget") | null;
+  thinking_budget?: number | null;
   content?: string;
   file_ids?: string[];
   operation: "send";
@@ -73,6 +77,8 @@ export interface EditChat {
   expected_path_revision: number;
   llm_config_id?: string | null;
   model?: string | null;
+  reasoning?: ("off" | "on" | "low" | "medium" | "high" | "max" | "budget") | null;
+  thinking_budget?: number | null;
   content?: string;
   file_ids?: string[];
   operation: "edit";
@@ -83,6 +89,8 @@ export interface RegenerateChat {
   expected_path_revision: number;
   llm_config_id?: string | null;
   model?: string | null;
+  reasoning?: ("off" | "on" | "low" | "medium" | "high" | "max" | "budget") | null;
+  thinking_budget?: number | null;
   operation: "regenerate";
   source_message_id: string;
 }

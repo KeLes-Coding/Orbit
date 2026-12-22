@@ -1023,6 +1023,41 @@
           "default": null,
           "title": "Model"
         },
+        "reasoning": {
+          "anyOf": [
+            {
+              "enum": [
+                "off",
+                "on",
+                "low",
+                "medium",
+                "high",
+                "max",
+                "budget"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reasoning"
+        },
+        "thinking_budget": {
+          "anyOf": [
+            {
+              "maximum": 7168,
+              "minimum": 1024,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Thinking Budget"
+        },
         "content": {
           "default": "",
           "title": "Content",
@@ -1571,6 +1606,41 @@
           "default": null,
           "title": "Model"
         },
+        "reasoning": {
+          "anyOf": [
+            {
+              "enum": [
+                "off",
+                "on",
+                "low",
+                "medium",
+                "high",
+                "max",
+                "budget"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reasoning"
+        },
+        "thinking_budget": {
+          "anyOf": [
+            {
+              "maximum": 7168,
+              "minimum": 1024,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Thinking Budget"
+        },
         "content": {
           "default": "",
           "title": "Content",
@@ -1750,6 +1820,41 @@
           ],
           "default": null,
           "title": "Model"
+        },
+        "reasoning": {
+          "anyOf": [
+            {
+              "enum": [
+                "off",
+                "on",
+                "low",
+                "medium",
+                "high",
+                "max",
+                "budget"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reasoning"
+        },
+        "thinking_budget": {
+          "anyOf": [
+            {
+              "maximum": 7168,
+              "minimum": 1024,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Thinking Budget"
         },
         "operation": {
           "const": "regenerate",
@@ -2400,6 +2505,41 @@
           ],
           "default": null,
           "title": "Model"
+        },
+        "reasoning": {
+          "anyOf": [
+            {
+              "enum": [
+                "off",
+                "on",
+                "low",
+                "medium",
+                "high",
+                "max",
+                "budget"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reasoning"
+        },
+        "thinking_budget": {
+          "anyOf": [
+            {
+              "maximum": 7168,
+              "minimum": 1024,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Thinking Budget"
         },
         "content": {
           "default": "",

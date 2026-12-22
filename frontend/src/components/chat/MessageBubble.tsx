@@ -103,7 +103,7 @@ export const MessageBubble = memo(function MessageBubble({
     [message.content],
   )
   const summary = message.response_metadata?.reasoning_summary
-  const reasoning = typeof summary === "string" ? summary : message.reasoning_content || ""
+  const reasoning = typeof summary === "string" && summary.trim() ? summary : message.reasoning_content || ""
   const hasReasoning = reasoning.trim().length > 0
   const started = message.response_metadata?.thinking_started_at
   const duration = message.response_metadata?.thinking_ms
@@ -118,7 +118,8 @@ export const MessageBubble = memo(function MessageBubble({
   }, [thinking, startTime])
   const elapsed = typeof duration === "number" ? duration : thinking ? Math.max(0, clock - startTime) : null
   const label = thinking || (isStreaming && !hasContent && elapsed == null) ? "Thinking" : "Thought process"
-  const thinkingLabel = elapsed == null ? label : `${label} · ${Math.floor(elapsed / 1000)}s`
+  const elapsedLabel = elapsed == null ? null : !thinking && elapsed < 1000 ? "<1s" : `${Math.floor(elapsed / 1000)}s`
+  const thinkingLabel = elapsedLabel == null ? label : `${label} · ${elapsedLabel}`
   const isReasoningOpenByDefault = isStreaming && hasReasoning && !hasContent
   const [isReasoningOpen, setIsReasoningOpen] = useState(isReasoningOpenByDefault)
 
@@ -302,7 +303,7 @@ export const MessageBubble = memo(function MessageBubble({
         <div className="assistant-copy">
           {branchStateBadge && <div className="branch-state-row">{branchStateBadge}</div>}
           {!hasReasoning && elapsed != null && (
-            <div className="reasoning-block"><span className="reasoning-toggle">{thinkingLabel}</span></div>
+            <div className="thinking-time">{thinking ? thinkingLabel : `Thought for ${elapsedLabel}`}</div>
           )}
           {hasReasoning && (
             <section

@@ -26,6 +26,33 @@ BUDGET = Budget(
 )
 
 
+def test_reasoning_profiles():
+    from app.services.llm.reasoning import apply_reasoning, resolve_reasoning
+
+    options = {"reasoning_profiles": {"local": "deepseek"}, "extra_body": {"thinking": {"type": "disabled"}},
+               "generation": {"temperature": 0.2}, "api_key": "not-for-turn"}
+    pinned = resolve_reasoning("openai_compatible", "local", options, "max", None)
+    assert "not-for-turn" not in str(pinned)
+    actual = apply_reasoning("openai_compatible", options, pinned)
+    assert actual["generation"] == {"temperature": 0.2, "reasoning_effort": "max"}
+    assert actual["extra_body"]["thinking"] == {"type": "enabled"}
+    assert "reasoning_profiles" not in actual
+    assert options["extra_body"]["thinking"] == {"type": "disabled"}
+    with pytest.raises(ValueError):
+        resolve_reasoning("openai_compatible", "other", options, "max", None)
+    with pytest.raises(ValueError):
+        resolve_reasoning("deepseek", "deepseek-flash", {}, "budget", 2048)
+    assert resolve_reasoning("anthropic", "claude-sonnet-4-5", {}, "budget", 2048)["options"]["generation"]["thinking"]["budget_tokens"] == 2048
+    with pytest.raises(ValueError, match="invalid_thinking_budget"):
+        resolve_reasoning("anthropic", "claude-sonnet-4-5", {"max_tokens": 2048}, "budget", 2048)
+    assert resolve_reasoning("qwen", "qwen3-32b", {}, "off", None)["options"]["extra_body"] == {"enable_thinking": False}
+    assert resolve_reasoning("openai", "o3", {}, "medium", None)["options"]["generation"] == {"reasoning_effort": "medium"}
+    default = resolve_reasoning("deepseek", "deepseek-flash", {"reasoning_effort": "low"}, None, None)
+    assert apply_reasoning("deepseek", {"reasoning_effort": "high"}, default)["generation"] == {"reasoning_effort": "low"}
+    with pytest.raises(ValueError, match="reasoning_provider_changed"):
+        apply_reasoning("ollama", {}, default)
+
+
 def new_chat(**fields):
     return CreateTurn.model_validate({
         "version": 1, "command_id": uuid4(), "type": "turn.create",
@@ -254,11 +281,13 @@ def test_chat_graph_uses_leased_input_and_pinned_model(outcome):
                 session.add(User(id=principal, email=f"{principal}@example.org", password_hash="test"))
                 await session.flush()
                 session.add(LLMConfig(
-                    id=config_id, user_id=principal, name="test", provider="ollama",
+                    id=config_id, user_id=principal, name="test", provider="deepseek" if outcome == "missing_end" else "ollama",
+                    provider_options={"reasoning_profiles": {"original": "deepseek"}} if outcome == "missing_end" else {},
                     models=["original"], is_default=True,
                 ))
             receipt = await accept_turn(
-                sessions, principal, new_chat(), authorize=AsyncMock(), agent_revision="v1", budget=BUDGET
+                sessions, principal, new_chat(reasoning="high") if outcome == "missing_end" else new_chat(),
+                authorize=AsyncMock(), agent_revision="v1", budget=BUDGET
             )
             if outcome in ("dispatch", "stop", "disconnect", "missing_end"):
                 from app.repositories.conversation import ConversationRepository
@@ -267,7 +296,7 @@ def test_chat_graph_uses_leased_input_and_pinned_model(outcome):
                     conversations = ConversationRepository(session)
                     if outcome == "missing_end":
                         config = await session.get(LLMConfig, config_id)
-                        config.provider = "deepseek"
+                        config.provider_options = {"extra_body": {"thinking": {"type": "disabled"}}}
                     assert (await conversations.list_active(principal))[0].has_active_run
                     detail = await conversations.get_active(user_id=principal, conversation_id=receipt.conversation_id)
                     assert detail is not None and detail.has_active_run
@@ -285,7 +314,12 @@ def test_chat_graph_uses_leased_input_and_pinned_model(outcome):
                 async def stream(**kwargs):
                     from app.services.llm_client import LLMStreamChunk
 
-                    yield LLMStreamChunk(reasoning_delta="private")
+                    if outcome == "missing_end":
+                        options = kwargs["config"].provider_options
+                        assert options["generation"]["reasoning_effort"] == "high"
+                        assert options["extra_body"]["thinking"]["type"] == "enabled"
+                    yield LLMStreamChunk(reasoning_delta="private", display_reasoning_delta="display one")
+                    yield LLMStreamChunk(display_reasoning_delta=" two")
                     async with sessions.begin() as session:
                         thinking = await RuntimeRepository(session, principal).snapshot(receipt.turn_id)
                         assert thinking.messages[0].content == thinking.messages[0].reasoning_summary == ""
@@ -336,7 +370,8 @@ def test_chat_graph_uses_leased_input_and_pinned_model(outcome):
                             assert view.messages[0].reasoning_summary == "Public summary"
                             stored = await session.get(Message, view.messages[0].message_id)
                             assert stored.response_metadata["thinking_ms"] >= 0
-                            assert not stored.reasoning_content
+                            assert stored.reasoning_content == ("display one two" if outcome == "missing_end" else "")
+                            assert "display one" not in page.model_dump_json() + view.model_dump_json()
                             assert "private" not in page.model_dump_json() + view.model_dump_json()
                             if outcome in ("disconnect", "missing_end"):
                                 assert view.status == "failed" and view.messages[0].content == "ans"

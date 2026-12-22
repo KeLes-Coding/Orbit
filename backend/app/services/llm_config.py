@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.crypto import encrypt_secret
 from app.models.llm_config import LLMConfig
 from app.repositories.llm_config import LLMConfigRepository
+from app.services.llm.reasoning import profile_for
 from app.schemas.llm_config import (
     LLMConfigCreate,
     LLMConfigRead,
@@ -85,6 +86,14 @@ class LLMConfigService:
         config = await self._get_owned_config(user_id=user_id, config_id=config_id)
         return self._to_read(config)
 
+    @staticmethod
+    def _validate_profiles(provider: str, models: list[str], options: dict) -> None:
+        try:
+            for model in models:
+                profile_for(provider, model, options)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="Invalid thinking profile for provider") from exc
+
     async def create_config(self, *, user_id: UUID, payload: LLMConfigCreate) -> LLMConfigRead:
         # 同一用户下活跃配置名称保持唯一，方便前端做展示和切换。
         await self._ensure_name_available(user_id=user_id, name=payload.name)
@@ -98,6 +107,7 @@ class LLMConfigService:
         provider = self._normalize_provider_or_400(payload.provider)
 
         models = self._clean_models_or_400(payload.models)
+        self._validate_profiles(provider, models, payload.provider_options)
 
         # API Key 在进入数据库前加密；后续响应永远不返回明文或密文。
         config = await self.configs.create(
@@ -139,6 +149,7 @@ class LLMConfigService:
             config.api_key_ciphertext = encrypt_secret(update_data["api_key"])
         if "provider_options" in update_data:
             config.provider_options = update_data["provider_options"] or {}
+        self._validate_profiles(config.provider, config.models, config.provider_options or {})
         if "is_enabled" in update_data:
             config.is_enabled = update_data["is_enabled"]
         if update_data.get("is_default") is True:

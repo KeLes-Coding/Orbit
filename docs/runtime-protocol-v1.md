@@ -526,11 +526,19 @@ python -c 'import asyncio; from app.core.config import settings; from app.servic
 
 若正文前收到推理信号或公开摘要，首次信号即提前创建同一条助手消息。仅记录 `thinking_started_at`，在首段正文或提前封存时固定 `thinking_ms`，两者通过会话消息的 `response_metadata` 恢复。计时从首次信号开始，不包含模型排队时间。没有推理信号时仍按首段正文创建消息。
 
-OpenAI 兼容流的 `delta.reasoning_summary` 作为公开摘要，按 `message.delta` 的 `reasoning_summary` 通道追加，并由消息快照和历史记录恢复。`reasoning_content` 等原始推理仅触发计时，不转成摘要；没有公开摘要时只显示耗时。摘要与正文分开累积，正文开始时自动折叠摘要。
+OpenAI 兼容流的 `delta.reasoning_summary` 作为公开摘要，按 `message.delta` 的 `reasoning_summary` 通道追加，并由消息快照和历史记录恢复。仅 DeepSeek 适配器的 `delta.reasoning_content` 另存到会话消息的同名字段，通过已授权的会话消息接口读取，不混入公开摘要、Runtime 事件、快照或图输出。其他通用推理信号仅触发计时。正文开始时自动折叠，无展示文本时只显示耗时。旧记录无法补回未保存的内容。
 
 ### 8.20 P1.8 独立 Worker 部署
 
 仓库根目录执行 `bash scripts/start-runtime-worker.sh --check` 只做预检，`--setup-checkpoints` 显式初始化检查点，`--run` 才领取任务。三者都不代替 Alembic 迁移。部署顺序、反向代理及真实供应商验收见[后端说明](../backend/README.md#runtime-chat-deployment)。模拟分片与故障测试不能替代真实模型验收。
+
+### 8.21 P1.9 模型推理能力与控制
+
+模型配置接口的 `reasoning_capabilities` 按模型名称返回 `profile` 和 `choices`。自动识别只覆盖已知模型；自定义网关可在模型设置中按模型选择适配方式，保存为 `provider_options.reasoning_profiles`，例如 `{"reasoning_profiles":{"local-model":"deepseek"}}`。该配置不转发给 SDK。`none` 与 `fixed` 不显示选择器；它们声明没有可调选项，不强制改写高级参数。能力声明不是在线探测，需确认实际网关支持。
+
+四类普通聊天输入均可选填 `reasoning`。省略表示沿用现有高级配置和供应商默认值；显式选择覆盖相关推理参数。DeepSeek 支持 `off/low/high/max`，OpenAI effort 预设支持 `low/medium/high`，Qwen 和 Ollama 开关预设支持 `off/on`，Anthropic 预算预设支持 `off/budget`。仅 `budget` 同时要求整数 `thinking_budget`（1024 至 7168），须小于已配置的最大输出。预算模式总输出上限取已配置上限与 8192 的较小值。选项不兼容时受理返回 422，不派发任务。
+
+选择器按配置和模型分别记住当前页面的选择，刷新后回到 Default。受理时固定供应商、适配方式和推理请求参数到内部 Turn 输入，不复制完整模型配置。执行前校验供应商一致，覆盖仅作用于本次调用。未指定新字段时保持旧命令摘要。已受理的旧 Turn 不追补。强度与展示分离，推理开关不保证返回公开摘要；没有摘要的计时信息没有展开操作。
 
 ## 附录 A：现有协议与状态机
 

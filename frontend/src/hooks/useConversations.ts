@@ -3,7 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { conversationApi } from '@/api/conversations'
 import { fileApi } from '@/api/files'
 import { useOrbitStore } from '@/stores/useOrbitStore'
-import type { Conversation, Message } from '@/api/types'
+import type { Conversation, Message, ReasoningOptions } from '@/api/types'
 import type { PendingFile } from '@/components/chat/FilePreviewItem'
 import { useRuntimeChat } from './useRuntimeChat'
 
@@ -43,6 +43,10 @@ export function useConversations(hasUser: boolean, options: UseConversationsOpti
     queryKey: ['messages', activeConversationId],
     queryFn: () => conversationApi.messages(activeConversationId!),
     enabled: hasUser && !!activeConversationId && enableStreamResume,
+    refetchInterval: query => query.state.data?.some(message =>
+      message.provider === 'deepseek' && message.status === 'streaming' && !message.content
+      && message.response_metadata?.thinking_started_at,
+    ) ? 600 : false,
   })
   const conversations = conversationsQuery.data || []
   const path = useMemo(() => (messagesQuery.data ?? []).map(normalizeMessage), [messagesQuery.data])
@@ -129,7 +133,7 @@ export function useConversations(hasUser: boolean, options: UseConversationsOpti
     return { conversation_id: activeConversation.id, expected_path_revision: activeConversation.path_revision }
   }
 
-  async function sendMessage(configId?: string | null, model?: string | null) {
+  async function sendMessage(configId?: string | null, model?: string | null, thinking?: ReasoningOptions) {
     const content = draft.trim()
     if ((!content && !pendingFiles.length) || isUploadingFiles || isSending) return
     if (!hasUser) return setErrorMessage('Sign in before sending messages.')
@@ -140,7 +144,7 @@ export function useConversations(hasUser: boolean, options: UseConversationsOpti
       }
       const question = {
         content, llm_config_id: configId ?? pendingConversationLlmConfigId,
-        model: model ?? pendingConversationLlmModel, file_ids: await uploadPendingFiles(),
+        ...thinking, model: model ?? pendingConversationLlmModel, file_ids: await uploadPendingFiles(),
       }
       return path ? { ...question, ...path, operation: 'send', parent_message_id: leaf?.id ?? null }
         : { ...question, operation: 'new', chat_mode: 'chat' }
@@ -153,15 +157,15 @@ export function useConversations(hasUser: boolean, options: UseConversationsOpti
     setPendingFiles(previous => previous.filter(item => !sent.has(item.file)))
   }
 
-  async function regenerateAssistant(messageId: string, configId?: string | null, model?: string | null) {
+  async function regenerateAssistant(messageId: string, configId?: string | null, model?: string | null, thinking?: ReasoningOptions) {
     await submit(async () => ({
-      ...anchor(), operation: 'regenerate', source_message_id: messageId, llm_config_id: configId, model,
+      ...anchor(), ...thinking, operation: 'regenerate', source_message_id: messageId, llm_config_id: configId, model,
     }))
   }
 
-  async function editUserMessage(messageId: string, content: string, configId?: string | null, model?: string | null) {
+  async function editUserMessage(messageId: string, content: string, configId?: string | null, model?: string | null, thinking?: ReasoningOptions) {
     await submit(async () => ({
-      ...anchor(), operation: 'edit', source_message_id: messageId, content, llm_config_id: configId, model,
+      ...anchor(), ...thinking, operation: 'edit', source_message_id: messageId, content, llm_config_id: configId, model,
     }))
   }
 

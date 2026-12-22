@@ -64,13 +64,20 @@ from app.protocol.snapshots import (
 )
 from app.repositories.conversation import ConversationRepository, MessageRepository
 from app.repositories.llm_config import LLMConfigRepository
+from app.services.llm.reasoning import apply_reasoning
 
 EVENT = TypeAdapter(Event)
 CHAT_MODEL_CALL_KEY = "chat:model:1"
 
 
 def _digest(command: Command) -> str:
-    data = json.dumps(command.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+    payload = command.model_dump(mode="json")
+    if payload["type"] == "turn.create" and payload["data"]["trigger"] == "chat":
+        question = payload["data"]["input"]
+        for key in ("reasoning", "thinking_budget"):
+            if question.get(key) is None:
+                question.pop(key, None)
+    data = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return sha256(data.encode()).hexdigest()
 
 
@@ -458,6 +465,9 @@ class RuntimeRepository:
             Step.run_id == turn.root_run_id, Step.call_key == CHAT_MODEL_CALL_KEY
         )):
             raise InvalidTransition("chat_recovery_required")
+        if "resolved_reasoning" in turn.input:
+            self.session.expunge(config)
+            config.provider_options = apply_reasoning(config.provider, config.provider_options or {}, turn.input["resolved_reasoning"])
         return config, messages, model
 
     async def save_checkpoint_ref(self, thread_id: str, checkpoint_ns: str, checkpoint_id: str) -> None:
@@ -653,9 +663,11 @@ class RuntimeRepository:
         self._end_thinking(message)
         metadata = message.response_metadata
         if cancelled:
-            await messages.cancel_assistant_message(message=message, content=message.content, response_metadata=metadata)
+            await messages.cancel_assistant_message(message=message, content=message.content, response_metadata=metadata,
+                                                    reasoning_content=message.reasoning_content)
         else:
-            await messages.partial_assistant_message(message=message, content=message.content, error="Model outcome unknown", response_metadata=metadata)
+            await messages.partial_assistant_message(message=message, content=message.content, error="Model outcome unknown",
+                                                     response_metadata=metadata, reasoning_content=message.reasoning_content)
         await self._emit(turn, "message.finalized", FinalMessage(
             message_id=message.id, status=message.status, content_ref=f"message:{message.id}",
         ), turn.root_run_id)
@@ -706,8 +718,10 @@ class RuntimeRepository:
         )
         return turn, message
 
-    async def record_thinking(self, step_id: UUID, provider: str, summary: str) -> None:
+    async def record_thinking(self, step_id: UUID, provider: str, summary: str, display: str = "") -> None:
         turn, message = await self._chat_output(step_id, provider)
+        if display and message.provider == "deepseek":
+            message.reasoning_content = (message.reasoning_content or "") + display
         metadata = dict(message.response_metadata or {})
         metadata.setdefault("thinking_started_at", datetime.now(timezone.utc).isoformat())
         if summary:
@@ -746,13 +760,15 @@ class RuntimeRepository:
         if completed:
             await messages.complete_assistant_message(
                 message=message, content=content or "",
+                reasoning_content=message.reasoning_content,
                 token_usage=result.usage.model_dump() if result.usage else {}, response_metadata=metadata,
             )
             result = result.model_copy(update={"result_ref": ref})
         else:
             assert result.error is not None
             if message.content:
-                await messages.partial_assistant_message(message=message, content=message.content, error=result.error.message, response_metadata=metadata)
+                await messages.partial_assistant_message(message=message, content=message.content, error=result.error.message,
+                                                         response_metadata=metadata, reasoning_content=message.reasoning_content)
             else:
                 await messages.fail_assistant_message(message=message, error=result.error.message)
                 message.response_metadata = {**metadata, **message.response_metadata}

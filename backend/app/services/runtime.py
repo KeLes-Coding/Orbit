@@ -22,8 +22,13 @@ from app.repositories.conversation import ConversationRepository, MessageReposit
 from app.repositories.runtime import RuntimeRepository
 from app.services.file_service import FileService
 from app.services.generation.title import ConversationTitleGenerator
+from app.services.llm.reasoning import resolve_reasoning
 
 Authorize = Callable[[AsyncSession, UUID, CreateTurn], Awaitable[None]]
+
+
+class AcceptedModel(ModelSelection):
+    resolved_reasoning: dict
 
 
 async def _prepare_chat(
@@ -56,7 +61,13 @@ async def _prepare_chat(
         raise LookupError("llm_config_not_found")
     if not config.models or (question.model and question.model not in config.models):
         raise ValueError("model_unavailable")
-    selection = ModelSelection(llm_config_id=config.id, model=question.model or config.models[0])
+    model = question.model or config.models[0]
+    selection = AcceptedModel(
+        llm_config_id=config.id, model=model, reasoning=question.reasoning, thinking_budget=question.thinking_budget,
+        resolved_reasoning=resolve_reasoning(
+            config.provider, model, config.provider_options or {}, question.reasoning, question.thinking_budget,
+        ),
+    )
     parent = None
     source_id = None
     selected = True

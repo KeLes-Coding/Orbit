@@ -1,4 +1,5 @@
-import { useMemo, useCallback, useEffect } from "react"
+import { useMemo, useCallback, useEffect, useState } from "react"
+import type { ReasoningOptions } from "@/api/types"
 import { useLocation, useNavigate, useParams } from "react-router-dom"
 import { toast } from "sonner"
 import {
@@ -108,6 +109,17 @@ export function ChatShell() {
     return activeConfig?.models[0] || null
   }, [configs, currentLlmConfigId, messages, pendingConversationLlmModel])
 
+  const capability = configs.find(config => config.id === currentLlmConfigId)?.reasoning_capabilities?.[currentModel ?? ""]
+  const profileKey = JSON.stringify([currentLlmConfigId, currentModel, capability?.profile])
+  const [preferences, setPreferences] = useState<Record<string, string>>({})
+  const preference = preferences[profileKey] ?? ""
+  const choices = capability?.choices ?? []
+  const [mode, budget] = preference.split(":")
+  const effort = choices.find(choice => choice === mode)
+  const thinking: ReasoningOptions | undefined = effort === "budget"
+    ? { reasoning: effort, thinking_budget: Number(budget) }
+    : effort ? { reasoning: effort } : undefined
+
   const showVisionHint = useMemo(() => {
     const hasImage = pendingFiles.some((pf) => pf.file.type.startsWith("image/"))
     if (!hasImage) return false
@@ -159,7 +171,7 @@ export function ChatShell() {
       navigate("/model-configs")
       return
     }
-    sendMessage(currentLlmConfigId, currentModel)
+    sendMessage(currentLlmConfigId, currentModel, thinking)
   }, [
     configs.length,
     currentLlmConfigId,
@@ -167,6 +179,7 @@ export function ChatShell() {
     navigate,
     openAuth,
     sendMessage,
+    thinking,
     setActiveView,
     setErrorMessage,
     user,
@@ -174,16 +187,16 @@ export function ChatShell() {
 
   const handleEditMessage = useCallback(
     (messageId: string, newContent: string) => {
-      void editUserMessage(messageId, newContent, currentLlmConfigId, currentModel)
+      void editUserMessage(messageId, newContent, currentLlmConfigId, currentModel, thinking)
     },
-    [currentLlmConfigId, currentModel, editUserMessage],
+    [currentLlmConfigId, currentModel, editUserMessage, thinking],
   )
 
   const handleRegenerateAssistant = useCallback(
     (messageId: string) => {
-      void regenerateAssistant(messageId, currentLlmConfigId, currentModel)
+      void regenerateAssistant(messageId, currentLlmConfigId, currentModel, thinking)
     },
-    [currentLlmConfigId, currentModel, regenerateAssistant],
+    [currentLlmConfigId, currentModel, regenerateAssistant, thinking],
   )
 
   const handleForkMessage = useCallback(
@@ -268,6 +281,20 @@ export function ChatShell() {
 
       {/* Composer */}
       <ChatComposer
+        reasoningControl={choices.length > 0 ? (
+          <label className="composer-thinking">
+            Thinking
+            <select aria-label="Thinking" disabled={isSending} value={preference}
+              onChange={event => setPreferences({ ...preferences, [profileKey]: event.target.value })}>
+              <option value="">Default</option>
+              {choices.map(choice => choice === "budget"
+                ? [1024, 2048, 4096, 7168].map(tokens => (
+                  <option key={tokens} value={`budget:${tokens}`}>{tokens} tokens</option>
+                ))
+                : <option key={choice} value={choice}>{choice[0].toUpperCase() + choice.slice(1)}</option>)}
+            </select>
+          </label>
+        ) : null}
         draft={draft}
         setDraft={setDraft}
         isSending={isSending}
