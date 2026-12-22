@@ -24,7 +24,7 @@ from app.models import (
     Turn,
 )
 from app.models.runtime import CheckpointRef, RuntimeOutput
-from app.protocol.commands import Command, CommandReceipt, CreateTurn, ModelSelection
+from app.protocol.commands import CancelTurn, Command, CommandReceipt, CreateTurn, ModelSelection, validate_control
 from app.protocol.common import (
     AttemptStatus,
     ErrorDetail,
@@ -211,6 +211,7 @@ class RuntimeRepository:
         conversation_id: UUID | None = None,
         input_message_id: UUID | None = None,
         model_selection: ModelSelection | None = None,
+        path_revision: int | None = None,
     ) -> CommandReceipt:
         existing = await self.lock_command(command)
         if existing is not None:
@@ -248,6 +249,8 @@ class RuntimeRepository:
             if request.trigger != "chat" or not model_selection.llm_config_id or not model_selection.model:
                 raise ValueError("invalid chat model selection")
             turn_input.update(model_selection.model_dump(mode="json"))
+            turn_input.setdefault("chat_mode", "chat")
+            turn_input["selected_path_revision"] = path_revision
         turn = Turn(
             id=uuid4(),
             user_id=self.user_id,
@@ -287,7 +290,8 @@ class RuntimeRepository:
         )
 
     async def claim_root(
-        self, owner: UUID, ttl: timedelta, *, agent_id: str, agent_revision: str
+        self, owner: UUID, ttl: timedelta, *, agent_id: str, agent_revision: str,
+        turn_id: UUID | None = None,
     ) -> WorkerLease | None:
         if ttl <= timedelta(0) or self.lease is not None:
             raise ValueError("invalid_claim")
@@ -305,6 +309,7 @@ class RuntimeRepository:
                 Turn.user_id == self.user_id, Turn.closed_at.is_(None),
                 Run.agent_id == agent_id, Run.agent_revision == agent_revision,
                 or_(pending, expired),
+                Turn.id == turn_id if turn_id is not None else True,
             )
             .order_by(Turn.created_at, Turn.id)
             .limit(1)
@@ -338,7 +343,7 @@ class RuntimeRepository:
             .join(Step, Step.run_id == Run.id)
             .where(
                 Turn.id == turn_id, Turn.user_id == self.user_id, Turn.closed_at.is_(None),
-                Turn.trigger == "chat", Turn.input["operation"].astext == "new",
+                Turn.trigger == "chat", Turn.input["operation"].astext.in_(("new", "send", "edit", "regenerate")),
                 Turn.input["chat_mode"].astext == "chat",
                 Turn.lease_expires_at <= func.statement_timestamp(), Run.status == "running",
                 Run.agent_id == agent_id, Run.agent_revision == agent_revision,
@@ -418,7 +423,7 @@ class RuntimeRepository:
             raise InvalidTransition("chat_recovery_required")
         if (
             turn.trigger != "chat"
-            or turn.input.get("operation") != "new"
+            or turn.input.get("operation") not in ("new", "send", "edit", "regenerate")
             or turn.input.get("chat_mode") != "chat"
             or turn.conversation_id is None
             or turn.input_message_id is None
@@ -666,11 +671,14 @@ class RuntimeRepository:
         )
         if parent is None or parent.role != "user":
             raise LookupError("message_not_found")
-        selected = (
-            conversation.active_leaf_message_id == parent.id and parent.active_child_message_id is None
-        )
+        regenerate = turn.input["operation"] == "regenerate"
+        source = UUID(turn.input["source_message_id"]) if regenerate else None
+        selected = turn.input.get("selected_path_revision", conversation.path_revision) == conversation.path_revision
+        if not regenerate:
+            selected = selected and conversation.active_leaf_message_id == parent.id and parent.active_child_message_id is None
         message = await messages.create_assistant_placeholder(
             conversation_id=conversation.id, parent_message=parent, select_child=selected,
+            source_message_id=source, revision_type="regenerate" if regenerate else "normal",
             llm_config_id=UUID(turn.input["llm_config_id"]), provider=provider, model=turn.input["model"],
         )
         self.session.add(RuntimeOutput(message_id=message.id, run_id=step.run_id))
@@ -755,6 +763,48 @@ class RuntimeRepository:
         step.error = change.error.model_dump(mode="json") if change.error else None
         await self._emit(turn, "step.status_changed", change, step.run_id, step.id)
 
+    async def cancel_chat(self, command: CancelTurn) -> CommandReceipt:
+        turn = await self.session.scalar(
+            select(Turn).where(Turn.id == command.turn_id, Turn.user_id == self.user_id, Turn.trigger == "chat")
+            .with_for_update().execution_options(populate_existing=True)
+        )
+        if turn is None:
+            raise LookupError("turn_not_found")
+        root = await self._run(turn, turn.root_run_id)
+        if root.agent_id != "chat" or await self.session.scalar(select(Run.id).where(Run.parent_run_id == root.id)):
+            raise InvalidTransition("unsupported_agent")
+        existing = await self.lock_command(command)
+        if existing is not None:
+            return existing
+        validate_control(command, turn_id=turn.id, revision=turn.revision, status=RunStatus(root.status))
+        if root.status != "pending":
+            await self.change_run(turn.id, root.id, RunChange.model_validate({
+                "from": root.status, "to": "cancelling", "revision": turn.revision + 1,
+                "reason": command.data.reason,
+            }))
+        snapshot = await self.snapshot(turn.id)
+        for step in snapshot.steps:
+            if not STEP_TRANSITIONS[step.status]:
+                continue
+            change = StepChange.model_validate({"from": step.status, "to": "cancelled"})
+            if step.attempts and isinstance(step.attempts[-1], RunningAttempt):
+                attempt = await self.session.get(StepAttempt, (step.step_id, step.attempts[-1].attempt))
+                assert attempt is not None
+                elapsed = datetime.now(timezone.utc) - attempt.started_at
+                result = AttemptResult(
+                    attempt=step.attempts[-1].attempt, status="unknown",
+                    duration_ms=max(0, int(elapsed.total_seconds() * 1000)),
+                    error=ErrorDetail(code="cancelled_in_flight", message="Outcome unknown", retryable=False),
+                )
+                await self.finish_attempt(turn.id, step.step_id, result, change)
+            else:
+                await self.end_idle_step(turn.id, step.step_id, change)
+        revision = turn.revision + 1
+        await self.change_run(turn.id, root.id, RunChange.model_validate({
+            "from": root.status, "to": "cancelled", "revision": revision, "reason": command.data.reason,
+        }), result=TurnResult(status="cancelled", revision=revision, usage=snapshot.usage, warnings=()))
+        return await self.save_receipt(command, turn.id)
+
     async def active_turns(self, conversation_id: UUID) -> list[ActiveTurnSummary]:
         conversation = await ConversationRepository(self.session).get_active(
             user_id=self.user_id, conversation_id=conversation_id
@@ -787,6 +837,24 @@ class RuntimeRepository:
             input_message_id=turn.input_message_id, output_message_ids=tuple(ids[turn.id]),
             pending_approval_count=0,
         ) for turn, status in rows]
+
+    async def run_snapshot(self, run_id: UUID) -> RunSnapshot:
+        turn_id = await self.session.scalar(
+            select(Turn.id).join(Run, Run.turn_id == Turn.id)
+            .where(Turn.user_id == self.user_id, Run.id == run_id)
+        )
+        if turn_id is None:
+            raise LookupError("run_not_found")
+        return next(run for run in (await self.snapshot(turn_id)).runs if run.run_id == run_id)
+
+    async def step_snapshot(self, step_id: UUID) -> StepSnapshot:
+        turn_id = await self.session.scalar(
+            select(Turn.id).join(Run, Run.turn_id == Turn.id).join(Step, Step.run_id == Run.id)
+            .where(Turn.user_id == self.user_id, Step.id == step_id)
+        )
+        if turn_id is None:
+            raise LookupError("step_not_found")
+        return next(step for step in (await self.snapshot(turn_id)).steps if step.step_id == step_id)
 
     async def snapshot(self, turn_id: UUID) -> TurnSnapshot:
         turn = await self._turn(turn_id, read=True)
@@ -837,7 +905,10 @@ class RuntimeRepository:
             turn_id=turn.id, run_id=run.id, status=run.status, budget=Budget.model_validate(turn.budget),
             usage=usage if run.id == turn.root_run_id else totals(by_run[run.id]),
             started_at=run.started_at, finished_at=run.finished_at, error=run.error,
-            wait_reason=run.reason if run.status == "waiting" else None, allowed_actions=(),
+            wait_reason=run.reason if run.status == "waiting" else None,
+            allowed_actions=("turn.cancel",) if run.id == turn.root_run_id and turn.trigger == "chat"
+            and run.agent_id == "chat" and run.status in ("pending", "running", "waiting", "interrupted")
+            and len(runs) == 1 else (),
         ) for run in runs)
         outputs = await self.session.execute(
             select(RuntimeOutput.run_id, Message.id, Message.role, Message.status, Message.content)

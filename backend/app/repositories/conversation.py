@@ -259,6 +259,7 @@ class MessageRepository:
         revision_type: str = "normal",
         idempotency_key: str | None = None,
         content_parts: list = [],
+        select_child: bool = True,
     ) -> Message:
         sequence_no = await ConversationRepository(self.session).allocate_message_sequence_no(conversation_id)
         message = Message(
@@ -276,7 +277,7 @@ class MessageRepository:
         )
         self.session.add(message)
         await self.session.flush()
-        if parent_message is not None:
+        if parent_message is not None and select_child:
             # active_child 是分支选择源，创建新 child 时同步让父节点选中新分支。
             parent_message.active_child_message_id = message.id
             await self.session.flush()
@@ -324,7 +325,10 @@ class MessageRepository:
 
     async def set_conversation_active_leaf(self, *, conversation: Conversation, message: Message | None) -> None:
         # active_leaf 只是路径终点缓存，便于快速加载和继续发送。
-        conversation.active_leaf_message_id = message.id if message else None
+        leaf_id = message.id if message else None
+        if conversation.active_leaf_message_id != leaf_id:
+            conversation.path_revision = (conversation.path_revision or 1) + 1
+            conversation.active_leaf_message_id = leaf_id
         await self.session.flush()
 
     async def resolve_active_leaf_from(self, *, conversation_id: UUID, message: Message) -> Message:

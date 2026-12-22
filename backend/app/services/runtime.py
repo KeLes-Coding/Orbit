@@ -6,7 +6,17 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.models.conversation_file import ConversationFile
 from app.models.llm_config import LLMConfig
-from app.protocol.commands import ChatRequest, CommandReceipt, CreateTurn, ModelSelection, NewChat
+from app.protocol.commands import (
+    ChatRequest,
+    CommandReceipt,
+    CreateTurn,
+    EditChat,
+    ModelSelection,
+    NewChat,
+    RegenerateChat,
+    SendChat,
+)
+from app.protocol.lifecycle import InvalidTransition
 from app.protocol.snapshots import Budget
 from app.repositories.conversation import ConversationRepository, MessageRepository
 from app.repositories.runtime import RuntimeRepository
@@ -16,16 +26,29 @@ from app.services.generation.title import ConversationTitleGenerator
 Authorize = Callable[[AsyncSession, UUID, CreateTurn], Awaitable[None]]
 
 
-async def _new_chat(
-    session: AsyncSession, principal_id: UUID, question: NewChat
-) -> tuple[UUID, UUID, ModelSelection]:
+async def _prepare_chat(
+    session: AsyncSession, principal_id: UUID, question: NewChat | SendChat | EditChat | RegenerateChat
+) -> tuple[UUID, UUID, ModelSelection, int | None]:
+    conversations = ConversationRepository(session)
+    messages = MessageRepository(session)
+    conversation = None
+    config_id = question.llm_config_id
+    if not isinstance(question, NewChat):
+        conversation = await conversations.get_active(
+            user_id=principal_id, conversation_id=question.conversation_id, for_update=True
+        )
+        if conversation is None:
+            raise LookupError("conversation_not_found")
+        if conversation.chat_mode != "chat":
+            raise InvalidTransition("unsupported_chat_mode")
+        config_id = config_id or conversation.llm_config_id
     config = await session.scalar(
         select(LLMConfig).where(
             LLMConfig.user_id == principal_id,
             LLMConfig.archived_at.is_(None),
             LLMConfig.is_enabled.is_(True),
-            LLMConfig.id == question.llm_config_id
-            if question.llm_config_id
+            LLMConfig.id == config_id
+            if config_id
             else LLMConfig.is_default.is_(True),
         )
     )
@@ -34,13 +57,48 @@ async def _new_chat(
     if not config.models or (question.model and question.model not in config.models):
         raise ValueError("model_unavailable")
     selection = ModelSelection(llm_config_id=config.id, model=question.model or config.models[0])
-    conversation = await ConversationRepository(session).create(
-        user_id=principal_id,
-        title=ConversationTitleGenerator().fallback_title(question.content),
-        llm_config_id=config.id,
-        chat_mode=question.chat_mode,
-        metadata=question.metadata,
-    )
+    parent = None
+    source_id = None
+    selected = True
+    if isinstance(question, NewChat):
+        conversation = await conversations.create(
+            user_id=principal_id, title=ConversationTitleGenerator().fallback_title(question.content),
+            llm_config_id=config.id, chat_mode=question.chat_mode, metadata=question.metadata,
+        )
+    else:
+        assert conversation is not None
+        selected = question.expected_path_revision == conversation.path_revision
+        anchor_id = question.parent_message_id if isinstance(question, SendChat) else question.source_message_id
+        anchor = None
+        if anchor_id is not None:
+            anchor = await messages.get_by_id_for_update(conversation_id=conversation.id, message_id=anchor_id)
+            if anchor is None:
+                raise LookupError("message_not_found")
+            if anchor.status == "streaming":
+                raise InvalidTransition("open_message")
+        if isinstance(question, SendChat):
+            if anchor is not None and anchor.role != "assistant":
+                raise InvalidTransition("invalid_parent")
+            parent = anchor
+        elif isinstance(question, EditChat):
+            if anchor is None or anchor.role != "user":
+                raise InvalidTransition("invalid_source")
+            source_id = anchor.id
+            if anchor.parent_message_id:
+                parent = await messages.get_by_id_for_update(
+                    conversation_id=conversation.id, message_id=anchor.parent_message_id
+                )
+                if parent is None:
+                    raise LookupError("message_not_found")
+        else:
+            if anchor is None or anchor.role != "assistant" or not anchor.parent_message_id:
+                raise InvalidTransition("invalid_source")
+            parent = await messages.get_by_id_for_update(
+                conversation_id=conversation.id, message_id=anchor.parent_message_id
+            )
+            if parent is None or parent.role != "user" or parent.status != "completed":
+                raise InvalidTransition("invalid_parent")
+            return conversation.id, parent.id, selection, question.expected_path_revision
     parts = []
     if question.file_ids:
         rows = await session.scalars(
@@ -66,12 +124,14 @@ async def _new_chat(
         parts = FileService.build_content_parts(
             content=question.content, files=[files[key] for key in question.file_ids]
         )
-    messages = MessageRepository(session)
     message = await messages.create_user_message(
-        conversation_id=conversation.id, content=question.content, content_parts=parts
+        conversation_id=conversation.id, content=question.content, content_parts=parts,
+        parent_message=parent, source_message_id=source_id, select_child=selected,
+        revision_type="edit" if source_id else "normal",
     )
-    await messages.set_conversation_active_leaf(conversation=conversation, message=message)
-    return conversation.id, message.id, selection
+    if selected:
+        await messages.set_conversation_active_leaf(conversation=conversation, message=message)
+    return conversation.id, message.id, selection, conversation.path_revision if selected else None
 
 
 async def accept_turn(
@@ -92,10 +152,9 @@ async def accept_turn(
 
         conversation_id = input_message_id = None
         selection = None
+        path_revision = None
         if isinstance(command.data, ChatRequest):
-            if not isinstance(command.data.input, NewChat):
-                raise NotImplementedError("unsupported_chat_operation")
-            conversation_id, input_message_id, selection = await _new_chat(
+            conversation_id, input_message_id, selection, path_revision = await _prepare_chat(
                 session, principal_id, command.data.input
             )
         return await repository.create_turn(
@@ -105,4 +164,5 @@ async def accept_turn(
             conversation_id=conversation_id,
             input_message_id=input_message_id,
             model_selection=selection,
+            path_revision=path_revision,
         )

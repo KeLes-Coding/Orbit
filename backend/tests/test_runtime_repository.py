@@ -456,7 +456,7 @@ def test_stream_replay_and_disconnect():
     asyncio.run(asyncio.wait_for(scenario(), 10))
 
 
-def test_retry_close_and_retention():
+def test_retry_close_and_retention(monkeypatch):
     async def scenario():
         async with database() as tx:
             cmd = command()
@@ -514,6 +514,33 @@ def test_retry_close_and_retention():
                 principal = repo.user_id
             stream = await open_event_stream(sessions, principal, turn, after="12", page_size=1)
             assert [item.splitlines()[0] async for item in stream] == ["id: 13", "id: 14"]
+            from fastapi import FastAPI
+            from httpx import ASGITransport, AsyncClient
+
+            from app.api.v1 import runtime
+
+            app = FastAPI()
+            app.include_router(runtime.router)
+            monkeypatch.setattr(runtime, "AsyncSessionLocal", sessions)
+            path = f"/runtime/v1/turns/{turn}"
+            transport = ASGITransport(app=app)
+            async with AsyncClient(transport=transport, base_url="http://test") as client:
+                assert (await client.get(path)).status_code in (401, 403)
+                app.dependency_overrides[runtime.principal_id] = lambda: principal
+                assert (await client.get(path)).json()["through_seq"] == 14
+                assert (await client.get(f"/runtime/v1/runs/{run}")).json()["status"] == "completed"
+                assert len((await client.get(f"/runtime/v1/steps/{step}")).json()["attempts"]) == 2
+                assert (await client.get(path + "/events?after=12&limit=1")).json()["next_after"] == 13
+                assert (await client.get(path + "/events?after=-1")).status_code == 422
+                assert (await client.get(path + "/stream?after=15")).status_code == 409
+                response = await client.get(path + "/stream?after=15", headers={"Last-Event-ID": "13"})
+                assert response.headers["content-type"].startswith("text/event-stream")
+                assert response.text.startswith("id: 14\nevent: turn.closed\n")
+                app.dependency_overrides[runtime.principal_id] = uuid4
+                assert (await client.get(f"/runtime/v1/steps/{step}")).status_code == 404
+                assert (await client.get(f"/runtime/v1/runs/{run}")).status_code == 404
+                assert (await client.get(path)).status_code == 404
+                app.dependency_overrides[runtime.principal_id] = lambda: principal
             async with tx() as repo:
                 attempts = await repo.session.scalars(
                     select(StepAttempt.status)
@@ -541,6 +568,8 @@ def test_retry_close_and_retention():
                 await open_event_stream(sessions, principal, turn, after="13")
             stream = await open_event_stream(sessions, principal, turn, after="14")
             assert [item async for item in stream] == []
+            async with AsyncClient(transport=transport, base_url="http://test") as client:
+                assert (await client.get(path + "/stream?after=13")).status_code == 410
 
     asyncio.run(asyncio.wait_for(scenario(), 10))
 

@@ -225,7 +225,7 @@ async def _recover_after_output(sessions, principal, lease, client, outcome):
 @pytest.mark.skipif(not URL, reason="requires migrated ORBIT_TEST_DATABASE_URL")
 @pytest.mark.parametrize("outcome", [
     "completed", "failed", "unknown", "checkpoint", "rollback",
-    "recover", "already_saved", "unsealed", "conflict",
+    "recover", "already_saved", "unsealed", "conflict", "dispatch", "stop",
 ])
 def test_chat_graph_uses_leased_input_and_pinned_model(outcome):
     pytest.importorskip("langgraph.graph")
@@ -248,6 +248,60 @@ def test_chat_graph_uses_leased_input_and_pinned_model(outcome):
             receipt = await accept_turn(
                 sessions, principal, new_chat(), authorize=AsyncMock(), agent_revision="v1", budget=BUDGET
             )
+            if outcome in ("dispatch", "stop"):
+                pytest.importorskip("langgraph.checkpoint.postgres")
+                from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+
+                from app.protocol.commands import CancelTurn
+                from app.services.runtime_checkpoints import checkpoint_connection, setup_checkpoints
+                from app.services.runtime_dispatch import dispatch_chat
+
+                await setup_checkpoints(URL)
+                client = AsyncMock(spec=LLMClient)
+                threads = [receipt.root_run_id]
+
+                async def generate(**kwargs):
+                    if outcome == "stop":
+                        async with sessions.begin() as session:
+                            await RuntimeRepository(session, principal).cancel_chat(CancelTurn.model_validate({
+                                "version": 1, "command_id": uuid4(), "type": "turn.cancel",
+                                "turn_id": receipt.turn_id, "expected_revision": 2, "data": {"reason": "stop"},
+                            }))
+                    return MagicMock(content="answer", token_usage={})
+
+                client.generate.side_effect = generate
+                try:
+                    for operation in ("new", "regenerate", "send"):
+                        if operation != "new":
+                            question = {"operation": operation, "conversation_id": receipt.conversation_id,
+                                        "expected_path_revision": revision}
+                            if operation == "regenerate":
+                                question["source_message_id"] = output_id
+                            else:
+                                question.update(parent_message_id=output_id, content="next")
+                            payload = new_chat().model_dump()
+                            payload["data"]["input"] = question
+                            receipt = await accept_turn(sessions, principal, CreateTurn.model_validate(payload),
+                                                        authorize=AsyncMock(), agent_revision="v1", budget=BUDGET)
+                            threads.append(receipt.root_run_id)
+                        await dispatch_chat(sessions, URL, client)
+                        async with sessions.begin() as session:
+                            view = await RuntimeRepository(session, principal).snapshot(receipt.turn_id)
+                            if outcome == "stop":
+                                assert view.status == "cancelled" and not view.messages
+                                assert view.steps[0].attempts[0].status == "unknown"
+                                break
+                            assert view.status == "completed" and view.messages[0].content == "answer"
+                            output_id = view.messages[0].message_id
+                            selected = await session.get(Conversation, receipt.conversation_id)
+                            assert selected.active_leaf_message_id == output_id
+                            revision = selected.path_revision
+                    assert client.generate.await_count == len(threads)
+                finally:
+                    async with checkpoint_connection(URL) as connection:
+                        for thread in threads:
+                            await AsyncPostgresSaver(connection).adelete_thread(str(thread))
+                return
             async with sessions.begin() as session:
                 repo = RuntimeRepository(session, principal)
                 lease = await repo.claim_root(
@@ -470,6 +524,43 @@ def test_atomic_chat_acceptance():
                 message = await session.get(Message, turn.input_message_id)
                 assert message.content_parts[-1]["file_id"] == str(file_id)
                 assert (await session.get(ConversationFile, file_id)).conversation_id == conversation.id
+                revision = conversation.path_revision
+            from fastapi import FastAPI
+            from httpx import ASGITransport, AsyncClient
+
+            from app.api.v1 import runtime
+
+            app = FastAPI()
+            app.include_router(runtime.router)
+            app.dependency_overrides[runtime.principal_id] = lambda: principal
+            endpoint = "/runtime/v1/commands"
+            with patch.object(runtime, "AsyncSessionLocal", sessions):
+                async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                    edit = new_chat(operation="edit", conversation_id=conversation.id,
+                                    source_message_id=message.id, expected_path_revision=revision,
+                                    content="edited").model_dump(mode="json")
+                    response = await client.post(endpoint, json=edit)
+                    assert response.status_code == 202, response.text
+                    assert (await client.post(endpoint, json=edit)).json() == response.json()
+                    stale = dict(edit, command_id=str(uuid4()))
+                    assert (await client.post(endpoint, json=stale)).status_code == 202
+                    async with sessions.begin() as session:
+                        current = await session.get(Conversation, conversation.id)
+                        assert current.path_revision == revision + 1
+                        selected = await session.get(Message, current.active_leaf_message_id)
+                        assert selected.source_message_id == message.id
+                        selected_turn = await session.scalar(select(Turn.id).where(Turn.input_message_id == selected.id))
+                        assert str(selected_turn) == response.json()["turn_id"]
+                    cancel = {"version": 1, "type": "turn.cancel", "command_id": str(uuid4()),
+                              "turn_id": response.json()["turn_id"], "expected_revision": 2,
+                              "data": {"reason": "stop"}}
+                    conflict = await client.post(endpoint, json=cancel)
+                    assert conflict.status_code == 409 and conflict.json()["details"]["revision"] == 1
+                    cancel["expected_revision"] = 1
+                    stopped = await client.post(endpoint, json=cancel)
+                    assert stopped.status_code == 202, stopped.text
+                    assert (await client.post(endpoint, json=cancel)).json() == stopped.json()
+                    assert (await client.get("/runtime/v1/turns/" + cancel["turn_id"])).json()["status"] == "cancelled"
         finally:
             async with sessions.begin() as session:
                 await session.execute(delete(User).where(User.id == principal))

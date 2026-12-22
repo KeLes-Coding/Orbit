@@ -490,6 +490,14 @@ python -c 'import asyncio; from app.core.config import settings; from app.servic
 
 `await open_event_stream(sessions, user_id, turn_id, after=..., last_event_id=...)` 在返回异步迭代器前校验主体归属和首个游标。每页在独立事务中读取事件与关闭标记，发送 SSE 帧及等待时不占连接。默认每页 100 条，空页间隔 1 秒轮询，空闲约 15 秒发送注释心跳；关闭且追平后结束。断开只停止读取。当前是内部事件流，不提供模型逐 token 输出；HTTP 路由、身份注入、错误码映射和前端重连尚未接入。
 
+### 8.15 P1.5 普通聊天 HTTP 与独立 Worker
+
+在现有 API 前缀下挂载 §5 的六个查询及 `POST /runtime/v1/commands`。只接收 `agent_id=chat`、`trigger=chat` 的普通聊天创建（`new/send/edit/regenerate`）和单根聊天 `turn.cancel`。不提供委派取消、审批、重试和手工恢复。订阅用现有认证头；分页默认 100，最大 500。非流式完成后重新读取消息，不能把 `content_ref` 当正文。
+
+先升级数据库至 `20261222_0016`，安装 `runtime` 依赖并按 §8.11 初始化检查点。在 `backend/` 使用与 API 相同的数据库，单独启动 `python -m app.services.runtime_dispatch`。此进程会消费普通聊天任务并调用用户配置的模型，未启动时任务保持排队。每进程串行领取，模型图超时 120 秒；已有步骤的过期任务走精确恢复。取消撤销写入权限，在途调用按未知封存，不保证供应商停止计费。
+
+会话及路径切换响应包含 `path_revision`。提交后仅在版本仍匹配时选中输出。旧路径请求不会覆盖当前分支。旧聊天端点暂保留，不能对同一消息同时使用两个执行入口。
+
 ## 附录 A：现有协议与状态机
 
 **代码基线：`0249a4c`，静态盘点。** 范围从聊天请求、附件和模型调用，到消息落库、SSE 订阅、前端呈现与分支恢复。不含登录、主题等独立功能。下面的转换是从写入点归纳的行为，不代表服务端已有统一的状态转换校验器。

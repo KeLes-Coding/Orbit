@@ -13,7 +13,8 @@ def stream_cursor(after: str, last_event_id: str | None) -> int:
     value = last_event_id if last_event_id is not None else after
     if not value.isascii() or not value.isdecimal():
         raise ValueError("invalid cursor")
-    return int(value)
+    digits = value.lstrip("0")
+    return int(digits or "0") if len(digits) <= 19 else 2**63
 
 
 async def open_event_stream(

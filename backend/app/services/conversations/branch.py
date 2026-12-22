@@ -62,6 +62,7 @@ class ConversationBranchService(ConversationBaseService):
         await self.session.commit()
         messages = await self.messages.list_visible_path(conversation)
         return BranchSwitchRead(
+            path_revision=conversation.path_revision,
             active_leaf_message_id=conversation.active_leaf_message_id,
             messages=await self._message_reads(messages),
         )

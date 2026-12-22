@@ -38,10 +38,10 @@ class RuntimeWorker:
         self.ttl = ttl
         self.owner = uuid4()
 
-    async def run_once(self) -> bool:
+    async def run_once(self, *, turn_id: UUID | None = None) -> bool:
         async with self.sessions.begin() as session:
             lease = await RuntimeRepository(session, self.user_id).claim_root(
-                self.owner, self.ttl, agent_id=self.agent_id, agent_revision=self.agent_revision
+                self.owner, self.ttl, agent_id=self.agent_id, agent_revision=self.agent_revision, turn_id=turn_id
             )
         if lease is None:
             return False
@@ -56,6 +56,8 @@ class RuntimeWorker:
             error = None
             try:
                 usage = task.result()
+            except LeaseLost:
+                raise
             except Exception:
                 usage = Usage(input_tokens=None, output_tokens=None, complete=False)
                 error = ErrorDetail(code="executor_failed", message="Execution failed", retryable=False)
