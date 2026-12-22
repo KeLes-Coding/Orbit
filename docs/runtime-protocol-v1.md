@@ -439,7 +439,7 @@ Python 3.11+ 在 `backend/` 安装 `python -m pip install -e '.[runtime]'`。Lan
 
 [run_chat_graph](../backend/app/services/runtime_chat.py) 接收会话工厂、已认证用户 ID、首代 `WorkerLease` 和显式注入的 `client`，异步执行 `START -> model -> END`。仅支持 `chat` 模式的 `new` 首发。以根 Run ID 配置独立 `thread_id`，按 Turn 的输入消息 ID 读取路径，检查会话归属和固定模型是否仍可用。模型调用前释放事务，数据库对象和模型配置不放入图状态。
 
-返回 `LLMCompletion`，助手消息按 §8.12 封存，图本身不提交根终态。接管代次大于 1 时拒绝调用并报告 `chat_recovery_required`。测试使用模拟客户端，不调用外部供应商。
+返回 `LLMCompletion`，助手消息按 §8.12 封存，图本身不提交根终态。P1.11 起，接管时若根 Run 已有步骤则拒绝重新调用并报告 `chat_recovery_required`；无步骤时见 §8.23。测试使用模拟客户端，不调用外部供应商。
 
 ### 8.10 P1.3.2 模型调用记录
 
@@ -545,6 +545,14 @@ OpenAI 兼容流的 `delta.reasoning_summary` 作为公开摘要，按 `message.
 会话服务只负责会话与消息树操作，旧内存流、进程内锁和生成入口已移除。首次思考信号、首段正文立即提交；其余分片按 50 毫秒窗口或 64 片合并，以先到者为准。上游停顿不取消读取，正常结束或上游报错先提交尾批。进程崩溃、取消或租约失效时仅保证已提交内容可恢复。窗口不包含数据库提交或网络传输耗时。
 
 按用户清理已关闭满七天的普通聊天时，在同一数据库事务删除公开事件、根 Run 检查点引用和对应线程的保存器数据。保留快照、消息和回执，开放任务不参与。不会扫描已删除 Turn 的孤立线程。未默认启用定时清理。预览与执行见[维护说明](../backend/README.md#expired-chat-data)。
+
+### 8.23 P1.11 聊天并发派发与接管
+
+独立 Worker 在同一短事务内按创建时间和 Turn ID 选取普通聊天，使用 `FOR UPDATE OF runtime_turns SKIP LOCKED` 跳过已锁任务，校验并提交租约后再连接检查点库。锁定的队首不阻止后续任务领取，不保证严格完成顺序。
+
+若 Worker 在领取后、创建 Step 前退出，租约过期后可由新一代继续。执行前在 Turn 锁内复核仍无步骤，创建模型 Step 的事务提交后才可能请求供应商。已有模型 Step 的任务仅走检查点与执行记录核对，未知结果不重放。此约束不保证外部模型恰好调用一次。
+
+隔离库回归：在 `backend/` 安装 `.[runtime]` 并迁移至 head 后设置同库的 `ORBIT_TEST_DATABASE_URL`，运行 `python -m pytest tests/test_runtime_acceptance.py -k dispatch_contention`。测试要求没有其他开放任务和外部消费者。
 
 ## 附录 A：现有协议与状态机
 

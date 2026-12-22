@@ -285,6 +285,84 @@ async def _recover_after_output(sessions, principal, lease, client, outcome):
 
 
 @pytest.mark.skipif(not URL, reason="requires migrated ORBIT_TEST_DATABASE_URL")
+@pytest.mark.parametrize("case", ["expired", "locked", "concurrent"])
+def test_chat_dispatch_contention(case):
+    pytest.importorskip("langgraph.checkpoint.postgres")
+    from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+
+    from app.services.llm_client import LLMStreamChunk
+    from app.services.runtime_checkpoints import checkpoint_connection, setup_checkpoints
+    from app.services.runtime_dispatch import dispatch_chat
+
+    async def scenario():
+        assert URL
+        await setup_checkpoints(URL)
+        engine = create_async_engine(URL, pool_size=6, max_overflow=0)
+        sessions = async_sessionmaker(engine)
+        principal = uuid4()
+        receipts = []
+        calls = []
+
+        class Client:
+            async def stream(self, **kwargs):
+                calls.append(kwargs["messages"][-1].id)
+                yield LLMStreamChunk(content_delta="answer", finish_reason="stop")
+
+        async def dispatch():
+            return await dispatch_chat(sessions, URL, Client())
+
+        try:
+            async with sessions.begin() as session:
+                assert not await session.scalar(select(Turn.id).where(Turn.closed_at.is_(None)))
+                session.add(User(id=principal, email=f"{principal}@example.org", password_hash="test"))
+                await session.flush()
+                session.add(LLMConfig(id=uuid4(), user_id=principal, name="test", provider="ollama",
+                                      models=["original"], is_default=True))
+            count = {"expired": 1, "locked": 2, "concurrent": 8}[case]
+            for _ in range(count):
+                receipts.append(await accept_turn(
+                    sessions, principal, new_chat(), authorize=AsyncMock(), agent_revision="v1", budget=BUDGET,
+                ))
+            first = receipts[0].turn_id
+            if case == "expired":
+                async with sessions.begin() as session:
+                    lease = await RuntimeRepository(session, principal).claim_root(
+                        uuid4(), timedelta(seconds=30), agent_id="chat", agent_revision="v1", turn_id=first,
+                    )
+                    assert lease and lease.generation == 1
+                async with sessions.begin() as session:
+                    turn = await session.get(Turn, first)
+                    turn.lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+                assert await dispatch()
+            elif case == "locked":
+                async with sessions.begin() as session:
+                    await session.get(Turn, first, with_for_update=True)
+                    assert await asyncio.wait_for(dispatch(), timeout=10)
+                    assert not await session.scalar(select(Step.id).where(Step.run_id == receipts[0].root_run_id))
+                assert await dispatch()
+            else:
+                results = await asyncio.gather(*(dispatch() for _ in range(count + 4)), return_exceptions=True)
+                assert results.count(True) == count and results.count(False) == 4, results
+            assert len(calls) == len(set(calls)) == count
+            async with sessions.begin() as session:
+                repo = RuntimeRepository(session, principal)
+                for receipt in receipts:
+                    view = await repo.snapshot(receipt.turn_id)
+                    assert view.status == "completed" and view.messages[0].content == "answer"
+                    assert len(view.steps) == len(view.steps[0].attempts) == 1
+        finally:
+            async with checkpoint_connection(URL) as connection:
+                saver = AsyncPostgresSaver(connection)
+                for receipt in receipts:
+                    await saver.adelete_thread(str(receipt.root_run_id))
+            async with sessions.begin() as session:
+                await session.execute(delete(User).where(User.id == principal))
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.skipif(not URL, reason="requires migrated ORBIT_TEST_DATABASE_URL")
 @pytest.mark.parametrize("outcome", [
     "completed", "failed", "unknown", "checkpoint", "rollback",
     "recover", "already_saved", "unsealed", "conflict", "dispatch", "stop", "disconnect", "missing_end",

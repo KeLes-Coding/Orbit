@@ -340,6 +340,39 @@ class RuntimeRepository:
         await self.session.flush()
         return WorkerLease(turn.id, turn.root_run_id, owner, turn.lease_generation, turn.revision)
 
+    @staticmethod
+    async def claim_next_chat(
+        session: AsyncSession, owner: UUID, ttl: timedelta,
+    ) -> tuple[UUID, WorkerLease, bool] | None:
+        has_steps = select(Step.id).where(Step.run_id == Run.id).exists()
+        recoverable = select(Step.id).where(
+            Step.run_id == Run.id, Step.call_key == CHAT_MODEL_CALL_KEY, Step.kind == "model",
+        ).exists()
+        candidate = (await session.execute(
+            select(Turn.id, Turn.user_id, has_steps)
+            .select_from(Turn).join(Run, Run.id == Turn.root_run_id)
+            .outerjoin(RuntimeOutbox, RuntimeOutbox.turn_id == Turn.id)
+            .where(
+                Turn.trigger == "chat", Turn.input["chat_mode"].astext == "chat",
+                Turn.input["operation"].astext.in_(("new", "send", "edit", "regenerate")),
+                Run.agent_id == "chat", Run.agent_revision == "v1", Turn.closed_at.is_(None),
+                or_(and_(Run.status == "pending", RuntimeOutbox.turn_id.is_not(None), ~has_steps),
+                    and_(Run.status == "running", Turn.lease_expires_at <= func.statement_timestamp(),
+                         or_(~has_steps, recoverable))),
+            )
+            .order_by(Turn.created_at, Turn.id).limit(1)
+            .with_for_update(of=Turn, skip_locked=True)
+        )).first()
+        if candidate is None:
+            return None
+        turn_id, principal, recovery = candidate
+        repo = RuntimeRepository(session, principal)
+        if recovery:
+            lease = await repo.claim_chat_recovery(turn_id, owner, ttl, agent_id="chat", agent_revision="v1")
+        else:
+            lease = await repo.claim_root(owner, ttl, agent_id="chat", agent_revision="v1", turn_id=turn_id)
+        return (principal, lease, recovery) if lease else None
+
     async def claim_chat_recovery(
         self, turn_id: UUID, owner: UUID, ttl: timedelta, *, agent_id: str, agent_revision: str
     ) -> WorkerLease | None:
@@ -428,7 +461,9 @@ class RuntimeRepository:
         turn = await self._turn(turn_id)
         if self.lease.root_run_id != turn.root_run_id:
             raise LeaseLost("lease_lost")
-        if turn.lease_generation != 1:
+        if turn.lease_generation > 1 and await self.session.scalar(
+            select(Step.id).where(Step.run_id == turn.root_run_id).limit(1)
+        ):
             raise InvalidTransition("chat_recovery_required")
         if (
             turn.trigger != "chat"

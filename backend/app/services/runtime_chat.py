@@ -236,15 +236,19 @@ async def recover_chat_graph(
     agent_id: str,
     agent_revision: str,
     checkpoint_connection: "AsyncConnection",
+    lease: WorkerLease | None = None,
 ) -> str | None:
     from app.services.runtime_checkpoints import RunSaver
 
     async with sessions.begin() as session:
-        lease = await RuntimeRepository(session, user_id).claim_chat_recovery(
-            turn_id, uuid4(), timedelta(seconds=30), agent_id=agent_id, agent_revision=agent_revision
-        )
         if lease is None:
-            return None
+            lease = await RuntimeRepository(session, user_id).claim_chat_recovery(
+                turn_id, uuid4(), timedelta(seconds=30), agent_id=agent_id, agent_revision=agent_revision
+            )
+            if lease is None:
+                return None
+        elif lease.turn_id != turn_id:
+            raise ValueError("checkpoint_turn_mismatch")
         repo = RuntimeRepository(session, user_id, lease=lease)
         saved = await repo.reconcile_chat_attempt()
         try:

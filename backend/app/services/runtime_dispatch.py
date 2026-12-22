@@ -3,15 +3,15 @@
 import argparse
 import asyncio
 import logging
-from uuid import UUID
+from datetime import timedelta
+from uuid import UUID, uuid4
 
-from sqlalchemy import and_, func, or_, select, text
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import settings
 from app.db.schema_guard import get_pending_head_revisions
 from app.db.session import AsyncSessionLocal, engine
-from app.models import Run, RuntimeOutbox, Step, Turn
 from app.protocol.common import Usage
 from app.repositories.runtime import LeaseLost, RuntimeRepository, WorkerLease
 from app.services.llm_client import LLMClient
@@ -25,26 +25,18 @@ logger = logging.getLogger(__name__)
 async def dispatch_chat(
     sessions: async_sessionmaker[AsyncSession], database_url: str, client: LLMClient,
 ) -> bool:
+    ttl = timedelta(seconds=30)
     async with sessions.begin() as session:
-        candidate = (await session.execute(
-            select(Turn.id, Turn.user_id, select(Step.id).where(Step.run_id == Run.id).exists())
-            .select_from(Turn).join(Run, Run.id == Turn.root_run_id)
-            .outerjoin(RuntimeOutbox, RuntimeOutbox.turn_id == Turn.id)
-            .where(
-                Turn.trigger == "chat", Turn.input["chat_mode"].astext == "chat",
-                Run.agent_id == "chat", Run.agent_revision == "v1", Turn.closed_at.is_(None),
-                or_(and_(Run.status == "pending", RuntimeOutbox.turn_id.is_not(None)),
-                    and_(Run.status == "running", Turn.lease_expires_at <= func.statement_timestamp())),
-            ).order_by(Turn.created_at, Turn.id).limit(1)
-        )).first()
-    if candidate is None:
+        claimed = await RuntimeRepository.claim_next_chat(session, uuid4(), ttl)
+    if claimed is None:
         return False
-    turn_id, principal, has_steps = candidate
+    principal, claimed_lease, has_steps = claimed
+    turn_id = claimed_lease.turn_id
     async with checkpoint_connection(database_url) as connection:
         if has_steps:
             return await recover_chat_graph(
                 sessions, principal, turn_id, agent_id="chat", agent_revision="v1",
-                checkpoint_connection=connection,
+                checkpoint_connection=connection, lease=claimed_lease,
             ) is not None
 
         async def execute(lease: WorkerLease) -> Usage:
@@ -61,8 +53,8 @@ async def dispatch_chat(
             return _usage(completion)
 
         return await RuntimeWorker(
-            sessions, principal, agent_id="chat", agent_revision="v1", execute=execute,
-        ).run_once(turn_id=turn_id)
+            sessions, principal, agent_id="chat", agent_revision="v1", execute=execute, ttl=ttl,
+        ).run_claimed(claimed_lease)
 
 
 async def check_runtime(*, setup: bool = False) -> None:

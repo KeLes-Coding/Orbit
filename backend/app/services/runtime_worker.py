@@ -45,7 +45,9 @@ class RuntimeWorker:
             )
         if lease is None:
             return False
+        return await self.run_claimed(lease)
 
+    async def run_claimed(self, lease: WorkerLease) -> bool:
         task = asyncio.create_task(self.execute(lease))
         try:
             while not task.done():
