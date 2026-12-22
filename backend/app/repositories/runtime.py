@@ -46,6 +46,7 @@ from app.protocol.events import (
     RunIdentity,
     StepChange,
     StepIdentity,
+    TextDelta,
     TurnResult,
     TurnStart,
 )
@@ -369,6 +370,7 @@ class RuntimeRepository:
         if attempt is None:
             return None
         if attempt.status == "running" and step.status == "running":
+            await self._seal_open_output(turn, cancelled=False)
             error = ErrorDetail(code="model_outcome_unknown", message="Model outcome unknown", retryable=False)
             elapsed = datetime.now(timezone.utc) - attempt.started_at
             await self.finish_attempt(
@@ -636,14 +638,29 @@ class RuntimeRepository:
         await self.session.flush()
         return number
 
-    async def finish_chat_attempt(
-        self,
-        step_id: UUID,
-        result: AttemptResult,
-        *,
-        provider: str,
-        content: str | None,
-    ) -> None:
+    async def _open_output(self, turn: Turn) -> Message | None:
+        return await self.session.scalar(
+            select(Message).join(RuntimeOutput, RuntimeOutput.message_id == Message.id)
+            .where(RuntimeOutput.run_id == turn.root_run_id, Message.conversation_id == turn.conversation_id,
+                   Message.status == "streaming").with_for_update(of=Message)
+        )
+
+    async def _seal_open_output(self, turn: Turn, *, cancelled: bool) -> None:
+        message = await self._open_output(turn)
+        if message is None:
+            return
+        messages = MessageRepository(self.session)
+        self._end_thinking(message)
+        metadata = message.response_metadata
+        if cancelled:
+            await messages.cancel_assistant_message(message=message, content=message.content, response_metadata=metadata)
+        else:
+            await messages.partial_assistant_message(message=message, content=message.content, error="Model outcome unknown", response_metadata=metadata)
+        await self._emit(turn, "message.finalized", FinalMessage(
+            message_id=message.id, status=message.status, content_ref=f"message:{message.id}",
+        ), turn.root_run_id)
+
+    async def _chat_output(self, step_id: UUID, provider: str) -> tuple[Turn, Message]:
         if self.lease is None:
             raise LeaseLost("lease_required")
         turn = await self._turn(self.lease.turn_id)
@@ -657,9 +674,9 @@ class RuntimeRepository:
             or turn.input_message_id is None
         ):
             raise InvalidTransition("invalid_chat_step")
-        completed = result.status == "completed"
-        if (completed and not content) or (not completed and result.error is None):
-            raise InvalidTransition("invalid_chat_output")
+        existing = await self._open_output(turn)
+        if existing is not None:
+            return turn, existing
         conversation = await ConversationRepository(self.session).get_active(
             user_id=self.user_id, conversation_id=turn.conversation_id, for_update=True
         )
@@ -687,22 +704,64 @@ class RuntimeRepository:
         await self._emit(
             turn, "message.created", MessageIdentity(message_id=message.id, role="assistant"), step.run_id
         )
+        return turn, message
+
+    async def record_thinking(self, step_id: UUID, provider: str, summary: str) -> None:
+        turn, message = await self._chat_output(step_id, provider)
+        metadata = dict(message.response_metadata or {})
+        metadata.setdefault("thinking_started_at", datetime.now(timezone.utc).isoformat())
+        if summary:
+            metadata["reasoning_summary"] = metadata.get("reasoning_summary", "") + summary
+            await self._emit(turn, "message.delta", TextDelta(
+                message_id=message.id, channel="reasoning_summary", delta=summary,
+            ), turn.root_run_id)
+        message.response_metadata = metadata
+
+    @staticmethod
+    def _end_thinking(message: Message) -> None:
+        metadata = message.response_metadata or {}
+        if "thinking_started_at" in metadata and "thinking_ms" not in metadata:
+            elapsed = datetime.now(timezone.utc) - datetime.fromisoformat(metadata["thinking_started_at"])
+            message.response_metadata = {**metadata, "thinking_ms": max(0, int(elapsed.total_seconds() * 1000))}
+
+    async def append_chat(self, step_id: UUID, provider: str, delta: str) -> None:
+        turn, message = await self._chat_output(step_id, provider)
+        self._end_thinking(message)
+        message.content = (message.content or "") + delta
+        await self._emit(turn, "message.delta", TextDelta(
+            message_id=message.id, channel="content", delta=delta,
+        ), turn.root_run_id)
+
+    async def finish_chat_attempt(
+        self, step_id: UUID, result: AttemptResult, *, provider: str, content: str | None,
+    ) -> None:
+        completed = result.status == "completed"
+        if (completed and not content) or (not completed and result.error is None):
+            raise InvalidTransition("invalid_chat_output")
+        turn, message = await self._chat_output(step_id, provider)
+        messages = MessageRepository(self.session)
+        self._end_thinking(message)
+        metadata = message.response_metadata or {}
         ref = f"message:{message.id}"
         if completed:
             await messages.complete_assistant_message(
                 message=message, content=content or "",
-                token_usage=result.usage.model_dump() if result.usage else {}, response_metadata={},
+                token_usage=result.usage.model_dump() if result.usage else {}, response_metadata=metadata,
             )
             result = result.model_copy(update={"result_ref": ref})
         else:
             assert result.error is not None
-            await messages.fail_assistant_message(message=message, error=result.error.message)
+            if message.content:
+                await messages.partial_assistant_message(message=message, content=message.content, error=result.error.message, response_metadata=metadata)
+            else:
+                await messages.fail_assistant_message(message=message, error=result.error.message)
+                message.response_metadata = {**metadata, **message.response_metadata}
         await self._emit(
             turn, "message.finalized",
-            FinalMessage(message_id=message.id, status=message.status, content_ref=ref), step.run_id,
+            FinalMessage(message_id=message.id, status=message.status, content_ref=ref), turn.root_run_id,
         )
-        change = StepChange.model_validate({"from": "running", "to": message.status, "error": result.error})
-        await self.finish_attempt(turn.id, step.id, result, change)
+        change = StepChange.model_validate({"from": "running", "to": "completed" if completed else "failed", "error": result.error})
+        await self.finish_attempt(turn.id, step_id, result, change)
 
     async def finish_attempt(
         self,
@@ -782,6 +841,7 @@ class RuntimeRepository:
                 "from": root.status, "to": "cancelling", "revision": turn.revision + 1,
                 "reason": command.data.reason,
             }))
+        await self._seal_open_output(turn, cancelled=True)
         snapshot = await self.snapshot(turn.id)
         for step in snapshot.steps:
             if not STEP_TRANSITIONS[step.status]:
@@ -911,14 +971,16 @@ class RuntimeRepository:
             and len(runs) == 1 else (),
         ) for run in runs)
         outputs = await self.session.execute(
-            select(RuntimeOutput.run_id, Message.id, Message.role, Message.status, Message.content)
+                 select(RuntimeOutput.run_id, Message.id, Message.role, Message.status, Message.content,
+                     Message.response_metadata["reasoning_summary"].as_string())
             .join(Run, Run.id == RuntimeOutput.run_id).join(Message, Message.id == RuntimeOutput.message_id)
             .where(Run.turn_id == turn_id, Message.conversation_id == turn.conversation_id)
             .order_by(Message.sequence_no)
         )
         messages = tuple(MessageSnapshot(
             run_id=run_id, message_id=message_id, role=role, status=status, content=content,
-        ) for run_id, message_id, role, status, content in outputs)
+            reasoning_summary=summary or "",
+        ) for run_id, message_id, role, status, content, summary in outputs)
         return TurnSnapshot(
             turn_id=turn.id, root_run_id=turn.root_run_id, status=run_views[0].status,
             revision=turn.revision, through_seq=turn.through_seq, runs=run_views, steps=tuple(step_views),

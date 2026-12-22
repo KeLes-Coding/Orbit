@@ -54,6 +54,7 @@ class LLMProviderStreamChunk:
     response_metadata: dict[str, Any] = field(default_factory=dict)
     finish_reason: str | None = None
     raw: Any = None
+    reasoning_summary_delta: str = ""
 
 
 @dataclass(frozen=True)

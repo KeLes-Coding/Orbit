@@ -45,14 +45,27 @@ export function useConversations(hasUser: boolean, options: UseConversationsOpti
     enabled: hasUser && !!activeConversationId && enableStreamResume,
   })
   const conversations = conversationsQuery.data || []
-  const messages = useMemo(() => (messagesQuery.data ?? []).map(normalizeMessage), [messagesQuery.data])
+  const path = useMemo(() => (messagesQuery.data ?? []).map(normalizeMessage), [messagesQuery.data])
   const sortedConversations = useMemo(() => [...conversations].sort(
     (left, right) => new Date(right.updated_at).getTime() - new Date(left.updated_at).getTime(),
   ), [conversations])
   const activeConversation = conversations.find(item => item.id === activeConversationId)
-  const { submit, stopGeneration, isSending } = useRuntimeChat(
-    hasUser && enableStreamResume, activeConversation, messages,
+  const { submit, stopGeneration, isSending, liveOutput } = useRuntimeChat(
+    hasUser && enableStreamResume, activeConversation, path,
   )
+  const messages = useMemo(() => liveOutput ? path.map(message => {
+    if (message.id !== liveOutput.message || message.status !== 'streaming') return message
+    const metadata = { ...message.response_metadata }
+    const saved = metadata.reasoning_summary
+    if (typeof saved !== 'string' || liveOutput.summary.startsWith(saved)) metadata.reasoning_summary = liveOutput.summary
+    if (typeof metadata.thinking_started_at === 'string' && liveOutput.firstContentAt && metadata.thinking_ms == null) {
+      metadata.thinking_ms = Math.max(0, Date.parse(liveOutput.firstContentAt) - Date.parse(metadata.thinking_started_at))
+    }
+    return {
+      ...message, response_metadata: metadata,
+      content: liveOutput.content.startsWith(message.content ?? '') ? liveOutput.content : message.content,
+    }
+  }) : path, [path, liveOutput])
 
   const selectConversation = useCallback((conversationId: string) => {
     setActiveView('chat')
@@ -122,7 +135,9 @@ export function useConversations(hasUser: boolean, options: UseConversationsOpti
     if (!hasUser) return setErrorMessage('Sign in before sending messages.')
     const accepted = await submit(async () => {
       const path = activeConversationId ? anchor() : null
-      if (path && leaf && leaf.role !== 'assistant') throw new Error('Select an assistant reply first.')
+      if (path && leaf && (leaf.role !== 'assistant' || leaf.status === 'streaming')) {
+        throw new Error('Select a finished assistant reply first.')
+      }
       const question = {
         content, llm_config_id: configId ?? pendingConversationLlmConfigId,
         model: model ?? pendingConversationLlmModel, file_ids: await uploadPendingFiles(),

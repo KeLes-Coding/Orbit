@@ -237,7 +237,7 @@ async def _recover_after_output(sessions, principal, lease, client, outcome):
 @pytest.mark.skipif(not URL, reason="requires migrated ORBIT_TEST_DATABASE_URL")
 @pytest.mark.parametrize("outcome", [
     "completed", "failed", "unknown", "checkpoint", "rollback",
-    "recover", "already_saved", "unsealed", "conflict", "dispatch", "stop",
+    "recover", "already_saved", "unsealed", "conflict", "dispatch", "stop", "disconnect", "missing_end",
 ])
 def test_chat_graph_uses_leased_input_and_pinned_model(outcome):
     pytest.importorskip("langgraph.graph")
@@ -260,11 +260,14 @@ def test_chat_graph_uses_leased_input_and_pinned_model(outcome):
             receipt = await accept_turn(
                 sessions, principal, new_chat(), authorize=AsyncMock(), agent_revision="v1", budget=BUDGET
             )
-            if outcome in ("dispatch", "stop"):
+            if outcome in ("dispatch", "stop", "disconnect", "missing_end"):
                 from app.repositories.conversation import ConversationRepository
 
                 async with sessions.begin() as session:
                     conversations = ConversationRepository(session)
+                    if outcome == "missing_end":
+                        config = await session.get(LLMConfig, config_id)
+                        config.provider = "deepseek"
                     assert (await conversations.list_active(principal))[0].has_active_run
                     detail = await conversations.get_active(user_id=principal, conversation_id=receipt.conversation_id)
                     assert detail is not None and detail.has_active_run
@@ -279,16 +282,34 @@ def test_chat_graph_uses_leased_input_and_pinned_model(outcome):
                 client = AsyncMock(spec=LLMClient)
                 threads = [receipt.root_run_id]
 
-                async def generate(**kwargs):
+                async def stream(**kwargs):
+                    from app.services.llm_client import LLMStreamChunk
+
+                    yield LLMStreamChunk(reasoning_delta="private")
+                    async with sessions.begin() as session:
+                        thinking = await RuntimeRepository(session, principal).snapshot(receipt.turn_id)
+                        assert thinking.messages[0].content == thinking.messages[0].reasoning_summary == ""
+                        assert thinking.messages[0].status == "streaming"
+                    yield LLMStreamChunk(reasoning_summary_delta="Public ")
+                    yield LLMStreamChunk(reasoning_summary_delta="summary")
+                    yield LLMStreamChunk(content_delta="ans")
+                    async with sessions.begin() as session:
+                        partial = await RuntimeRepository(session, principal).snapshot(receipt.turn_id)
+                        assert partial.messages[0].content == "ans" and partial.messages[0].status == "streaming"
+                    if outcome == "disconnect":
+                        raise ConnectionError("private upstream error")
+                    if outcome == "missing_end":
+                        return
                     if outcome == "stop":
                         async with sessions.begin() as session:
                             await RuntimeRepository(session, principal).cancel_chat(CancelTurn.model_validate({
                                 "version": 1, "command_id": uuid4(), "type": "turn.cancel",
                                 "turn_id": receipt.turn_id, "expected_revision": 2, "data": {"reason": "stop"},
                             }))
-                    return MagicMock(content="answer", token_usage={})
+                    yield LLMStreamChunk(content_delta="wer", finish_reason="stop")
+                    yield LLMStreamChunk(token_usage={"prompt_tokens": 4, "completion_tokens": 2})
 
-                client.generate.side_effect = generate
+                client.stream.side_effect = stream
                 try:
                     for operation in ("new", "regenerate", "send"):
                         if operation != "new":
@@ -307,16 +328,33 @@ def test_chat_graph_uses_leased_input_and_pinned_model(outcome):
                         async with sessions.begin() as session:
                             view = await RuntimeRepository(session, principal).snapshot(receipt.turn_id)
                             assert not (await ConversationRepository(session).list_active(principal))[0].has_active_run
+                            page = await RuntimeRepository(session, principal).events(receipt.turn_id, after=0, limit=100)
+                            deltas = [event.data for event in page.items if event.type == "message.delta"]
+                            assert all(delta.message_id == view.messages[0].message_id for delta in deltas)
+                            assert "".join(delta.delta for delta in deltas if delta.channel == "content") == view.messages[0].content
+                            assert "".join(delta.delta for delta in deltas if delta.channel == "reasoning_summary") == "Public summary"
+                            assert view.messages[0].reasoning_summary == "Public summary"
+                            stored = await session.get(Message, view.messages[0].message_id)
+                            assert stored.response_metadata["thinking_ms"] >= 0
+                            assert not stored.reasoning_content
+                            assert "private" not in page.model_dump_json() + view.model_dump_json()
+                            if outcome in ("disconnect", "missing_end"):
+                                assert view.status == "failed" and view.messages[0].content == "ans"
+                                assert view.messages[0].status == "partial"
+                                assert view.steps[0].attempts[0].status == "unknown"
+                                break
                             if outcome == "stop":
-                                assert view.status == "cancelled" and not view.messages
+                                assert view.status == "cancelled" and view.messages[0].content == "ans"
+                                assert view.messages[0].status == "cancelled"
                                 assert view.steps[0].attempts[0].status == "unknown"
                                 break
                             assert view.status == "completed" and view.messages[0].content == "answer"
+                            assert view.usage.input_tokens == 4 and view.usage.output_tokens == 2
                             output_id = view.messages[0].message_id
                             selected = await session.get(Conversation, receipt.conversation_id)
                             assert selected.active_leaf_message_id == output_id
                             revision = selected.path_revision
-                    assert client.generate.await_count == len(threads)
+                    assert client.stream.call_count == len(threads)
                 finally:
                     async with checkpoint_connection(URL) as connection:
                         for thread in threads:

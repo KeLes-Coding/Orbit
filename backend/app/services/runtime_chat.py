@@ -57,6 +57,7 @@ async def run_chat_graph(
     lease: WorkerLease,
     *,
     client: LLMClient,
+    stream: bool = False,
     checkpoint_connection: "AsyncConnection | None" = None,
 ) -> LLMCompletion:
     saver = None
@@ -95,7 +96,35 @@ async def run_chat_graph(
                 )
 
         try:
-            completion = await client.generate(config=config, messages=messages, model=selected)
+            if stream:
+                parts: list[str] = []
+                usage = {}
+                finish_reason = None
+                thinking = False
+                async for chunk in client.stream(config=config, messages=messages, model=selected):
+                    usage.update(chunk.token_usage)
+                    finish_reason = chunk.finish_reason or finish_reason
+                    summary = chunk.reasoning_summary_delta
+                    if not parts and (summary or (chunk.reasoning_delta and not thinking)):
+                        async with sessions.begin() as session:
+                            repo = RuntimeRepository(session, user_id, lease=lease)
+                            await repo.record_thinking(step_id, config.provider, summary)
+                        thinking = True
+                    if not chunk.content_delta:
+                        continue
+                    async with sessions.begin() as session:
+                        repo = RuntimeRepository(session, user_id, lease=lease)
+                        await repo.append_chat(step_id, config.provider, chunk.content_delta)
+                    parts.append(chunk.content_delta)
+                if config.provider == "deepseek" and not finish_reason:
+                    raise ConnectionError("missing_stream_end")
+                if finish_reason in {"length", "content_filter", "insufficient_system_resource", "tool_calls"}:
+                    raise ValueError("incomplete_model_output")
+                completion = LLMCompletion(content="".join(parts), token_usage=usage)
+            else:
+                completion = await client.generate(config=config, messages=messages, model=selected)
+            if not completion.content:
+                raise ValueError("empty_model_output")
         except (Exception, asyncio.CancelledError) as exc:
             uncertain = (asyncio.CancelledError, asyncio.TimeoutError, ConnectionError)
             unknown = isinstance(exc, uncertain) or isinstance(exc.__cause__, uncertain)

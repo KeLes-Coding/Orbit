@@ -29,6 +29,7 @@ class LLMStreamChunk:
     token_usage: dict[str, Any] = field(default_factory=dict)
     response_metadata: dict[str, Any] = field(default_factory=dict)
     finish_reason: str | None = None
+    reasoning_summary_delta: str = ""
 
 
 class LLMClientError(Exception):
@@ -106,6 +107,7 @@ class LLMClient:
                     yield LLMStreamChunk(
                         content_delta=chunk.content_delta,
                         reasoning_delta=chunk.reasoning_delta,
+                        reasoning_summary_delta=chunk.reasoning_summary_delta,
                         token_usage=chunk.token_usage,
                         response_metadata=response_metadata,
                         finish_reason=chunk.finish_reason,

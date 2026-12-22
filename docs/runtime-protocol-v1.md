@@ -516,6 +516,22 @@ python -c 'import asyncio; from app.core.config import settings; from app.servic
 
 本地隔离联调使用 Chrome、前端构建产物、FastAPI、PostgreSQL、独立 Worker 和 LangGraph，模型使用可控替身。验收覆盖刷新重订阅、浏览器离线期间完成后重新加载、重新生成与版本切换、续发取消后拒绝迟到结果。模型在途时强制退出 Worker，并在测试库加速租约到期，重启后应记录 `unknown` 并进入 `interrupted`，不再次调用模型。
 
+### 8.19 P1.7 普通聊天流式输出
+
+独立 Worker 通过模型客户端的异步流执行普通聊天。首个非空正文片段在同一事务创建助手消息、关联 Run、确定路径并记录 `message.created` 与 `message.delta`。后续片段逐次校验租约并原子追加正文和事件，不改变控制版本。片段边界由供应商决定，不保证对应单个 token。原始推理和响应元数据不进入公有事件。图只保存最终成功回答。
+
+页面以快照及其水位为起点，按消息 ID 累积正文，仅投影到可见路径上的开放消息。关闭页面不取消执行。取消保留已提交内容并封为 `cancelled`；中途异常、DeepSeek 缺失结束标记或执行中崩溃接管时，已有正文封为 `partial`，不拼接重试。Fork 复制范围含开放消息时返回 `409 fork_path_unsealed`。
+
+#### P1.7.1 思考状态与公开摘要
+
+若正文前收到推理信号或公开摘要，首次信号即提前创建同一条助手消息。仅记录 `thinking_started_at`，在首段正文或提前封存时固定 `thinking_ms`，两者通过会话消息的 `response_metadata` 恢复。计时从首次信号开始，不包含模型排队时间。没有推理信号时仍按首段正文创建消息。
+
+OpenAI 兼容流的 `delta.reasoning_summary` 作为公开摘要，按 `message.delta` 的 `reasoning_summary` 通道追加，并由消息快照和历史记录恢复。`reasoning_content` 等原始推理仅触发计时，不转成摘要；没有公开摘要时只显示耗时。摘要与正文分开累积，正文开始时自动折叠摘要。
+
+### 8.20 P1.8 独立 Worker 部署
+
+仓库根目录执行 `bash scripts/start-runtime-worker.sh --check` 只做预检，`--setup-checkpoints` 显式初始化检查点，`--run` 才领取任务。三者都不代替 Alembic 迁移。部署顺序、反向代理及真实供应商验收见[后端说明](../backend/README.md#runtime-chat-deployment)。模拟分片与故障测试不能替代真实模型验收。
+
 ## 附录 A：现有协议与状态机
 
 **代码基线：`0249a4c`，静态盘点。** 范围从聊天请求、附件和模型调用，到消息落库、SSE 订阅、前端呈现与分支恢复。不含登录、主题等独立功能。下面的转换是从写入点归纳的行为，不代表服务端已有统一的状态转换校验器。

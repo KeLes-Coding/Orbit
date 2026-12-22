@@ -154,6 +154,7 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         return LLMProviderStreamChunk(
             content_delta=content_delta,
             reasoning_delta=reasoning_delta,
+            reasoning_summary_delta=self._coerce_text(self._get_field(delta, "reasoning_summary")),
             token_usage=self._extract_usage(getattr(chunk, "usage", None)),
             response_metadata=response_metadata,
             finish_reason=str(finish_reason) if finish_reason is not None else None,

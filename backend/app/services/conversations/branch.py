@@ -89,6 +89,9 @@ class ConversationBranchService(ConversationBaseService):
                 status_code=status.HTTP_400_BAD_REQUEST, detail="只能从当前可见路径 fork"
             )
 
+        if any(message.status == "streaming" for message in visible_path[: target_index + 1]):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="fork_path_unsealed")
+
         # 新会话独立拥有 thread、summary 和 active path，只保留来源字段用于追溯。
         new_conversation = await self.conversations.create(
             user_id=user_id,

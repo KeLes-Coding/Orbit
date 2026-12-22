@@ -27,17 +27,24 @@ export function useRuntimeChat(enabled: boolean, conversation: Conversation | un
   const regeneration = savedTurn && revision === String(conversation?.path_revision)
     ? { turnId: savedTurn, sourceId } : undefined
   const current = visibleTurn(active.data ?? [], messages.map(message => message.id), regeneration)
+  const [output, setOutput] = useState<{
+    turn: string; message: string; content: string; summary: string; firstContentAt?: string
+  }>()
   const turnId = enabled ? current?.turn_id : undefined
   const lastObserved = useRef<string | undefined>(undefined)
+  const leaf = messages[messages.length - 1]?.id
+  const missingOutput = active.data?.find(turn => turn.output_message_ids.length && (
+    turn.input_message_id === leaf || (turn.turn_id === regeneration?.turnId && regeneration.sourceId === leaf)
+  ))?.output_message_ids[0]
 
   useEffect(() => {
     if (!enabled || !id || !active.data) return
-    if (lastObserved.current === id && !turnId) {
+    if (!turnId && (lastObserved.current === id || missingOutput)) {
       void cache.invalidateQueries({ queryKey: ['messages', id] })
       void cache.invalidateQueries({ queryKey: ['conversations'] })
     }
     lastObserved.current = turnId ? id : undefined
-  }, [enabled, id, active.data, turnId, cache])
+  }, [enabled, id, active.data, missingOutput, turnId, cache])
 
   async function refresh(conversationId: string) {
     await Promise.all([
@@ -60,13 +67,34 @@ export function useRuntimeChat(enabled: boolean, conversation: Conversation | un
     const controller = new AbortController()
     const { signal } = controller
     async function observe(conversationId: string, target: string) {
+      const contents = new Map<string, { content: string; summary: string; firstContentAt?: string }>()
       try {
         for await (const item of watchTurn(target, signal)) {
           if (signal.aborted) return
+          if (!('type' in item)) {
+            contents.clear()
+            const open = item.messages.find(message => message.status === 'streaming')
+            for (const message of item.messages) {
+              contents.set(message.message_id, { content: message.content, summary: message.reasoning_summary ?? '' })
+            }
+            setOutput(open && { turn: target, message: open.message_id, ...contents.get(open.message_id)! })
+          } else if (item.type === 'message.delta') {
+            const message = item.data.message_id
+            const text = contents.get(message) ?? { content: '', summary: '' }
+            if (item.data.channel === 'content') {
+              if (!text.content) text.firstContentAt = item.occurred_at
+              text.content += item.data.delta
+            } else {
+              text.summary += item.data.delta
+            }
+            contents.set(message, text)
+            setOutput({ turn: target, message, ...text })
+            continue
+          }
           const closed = 'type' in item ? item.type === 'turn.closed'
             : ['completed', 'failed', 'cancelled'].includes(item.status)
           if (closed && sessionStorage.getItem(key)?.startsWith(`${target}:`)) sessionStorage.removeItem(key)
-          if (!('type' in item) || item.type === 'message.finalized' || item.type === 'turn.closed'
+          if (!('type' in item) || item.type === 'message.created' || item.type === 'message.finalized' || item.type === 'turn.closed'
             || item.type === 'run.status_changed') {
             await refresh(conversationId)
           }
@@ -150,5 +178,8 @@ export function useRuntimeChat(enabled: boolean, conversation: Conversation | un
     }
   }
 
-  return { submit, stopGeneration: turnId ? stopGeneration : undefined, isSending: sending || !!turnId }
+  return {
+    submit, stopGeneration: turnId ? stopGeneration : undefined, isSending: sending || !!turnId,
+    liveOutput: output?.turn === turnId ? output : undefined,
+  }
 }

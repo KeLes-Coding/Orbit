@@ -153,7 +153,7 @@ async def stream(
 ) -> StreamingResponse:
     with runtime_errors():
         frames = await open_event_stream(
-            AsyncSessionLocal, user_id, turn_id, after=after, last_event_id=last_event_id
+            AsyncSessionLocal, user_id, turn_id, after=after, last_event_id=last_event_id, poll_seconds=0.15
         )
     return StreamingResponse(
         frames, media_type="text/event-stream",

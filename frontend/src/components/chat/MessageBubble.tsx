@@ -102,10 +102,23 @@ export const MessageBubble = memo(function MessageBubble({
     () => (message.content || "").trim().length > 0,
     [message.content],
   )
-  const hasReasoning = useMemo(
-    () => (message.reasoning_content || "").trim().length > 0,
-    [message.reasoning_content],
-  )
+  const summary = message.response_metadata?.reasoning_summary
+  const reasoning = typeof summary === "string" ? summary : message.reasoning_content || ""
+  const hasReasoning = reasoning.trim().length > 0
+  const started = message.response_metadata?.thinking_started_at
+  const duration = message.response_metadata?.thinking_ms
+  const startTime = typeof started === "string" ? Date.parse(started) : NaN
+  const thinking = isStreaming && !message.content && Number.isFinite(startTime) && duration == null
+  const [clock, setClock] = useState(Date.now)
+  useEffect(() => {
+    if (!thinking) return
+    setClock(Date.now())
+    const timer = window.setInterval(() => setClock(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [thinking, startTime])
+  const elapsed = typeof duration === "number" ? duration : thinking ? Math.max(0, clock - startTime) : null
+  const label = thinking || (isStreaming && !hasContent && elapsed == null) ? "Thinking" : "Thought process"
+  const thinkingLabel = elapsed == null ? label : `${label} · ${Math.floor(elapsed / 1000)}s`
   const isReasoningOpenByDefault = isStreaming && hasReasoning && !hasContent
   const [isReasoningOpen, setIsReasoningOpen] = useState(isReasoningOpenByDefault)
 
@@ -288,6 +301,9 @@ export const MessageBubble = memo(function MessageBubble({
       ) : (
         <div className="assistant-copy">
           {branchStateBadge && <div className="branch-state-row">{branchStateBadge}</div>}
+          {!hasReasoning && elapsed != null && (
+            <div className="reasoning-block"><span className="reasoning-toggle">{thinkingLabel}</span></div>
+          )}
           {hasReasoning && (
             <section
               className={`reasoning-block${isReasoningOpen ? " open" : ""}`}
@@ -311,16 +327,16 @@ export const MessageBubble = memo(function MessageBubble({
                     fill="currentColor"
                   />
                 </svg>
-                {isStreaming && !hasContent ? "Thinking" : "Thought process"}
+                {thinkingLabel}
               </button>
               <div className="reasoning-body">
-                {message.reasoning_content}
+                {reasoning}
               </div>
             </section>
           )}
 
           {isStreaming && !hasContent ? (
-            <TypingIndicator />
+            !thinking && <TypingIndicator />
           ) : (
             <>
               <div className="markdown-body">
