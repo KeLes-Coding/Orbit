@@ -1,7 +1,9 @@
 from datetime import datetime
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, computed_field
+
+from app.services.llm.reasoning import PROFILES, available_profiles, profile_for
 
 
 class LLMConfigCreate(BaseModel):
@@ -48,6 +50,18 @@ class LLMConfigRead(BaseModel):
     created_at: datetime
     updated_at: datetime
 
+    @computed_field
+    @property
+    def reasoning_capabilities(self) -> dict[str, dict]:
+        result = {}
+        for model in self.models:
+            try:
+                profile = profile_for(self.provider, model, self.provider_options)
+            except ValueError:
+                profile = "none"
+            result[model] = {"profile": profile, "choices": PROFILES[profile]}
+        return result
+
 
 class LLMProviderRead(BaseModel):
     id: str
@@ -56,6 +70,11 @@ class LLMProviderRead(BaseModel):
     supports_custom_base_url: bool
     supports_model_list: bool
     default_base_url: str | None = None
+
+    @computed_field
+    @property
+    def reasoning_profiles(self) -> list[str]:
+        return available_profiles(self.id)
 
 
 class LLMModelRead(BaseModel):

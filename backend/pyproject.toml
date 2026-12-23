@@ -1,6 +1,6 @@
 [project]
 name = "orbit-backend"
-version = "0.1.0"
+version = "0.2.0"
 description = "Orbit MVP backend"
 requires-python = ">=3.10"
 dependencies = [
@@ -17,14 +17,26 @@ dependencies = [
     "langchain-ollama",
     "langchain-openai",
     "openai",
+    "pydantic>=2.11,<3",
     "pymupdf>=1.24.0",
     "python-docx>=1.1.0",
     "PyJWT",
     "pydantic-settings",
     "python-multipart",
     "pytest",
-    "sqlalchemy",
+    "sqlalchemy[asyncio]",
     "uvicorn",
+]
+
+[project.optional-dependencies]
+runtime = [
+    "langgraph==1.3.5",
+    "langgraph-checkpoint-postgres==3.3.0",
+    "psycopg[binary]>=3.2,<4",
+]
+prototype = [
+    "langgraph==1.3.5",
+    "langgraph-checkpoint-sqlite==3.2.0",
 ]
 
 [tool.setuptools.packages.find]

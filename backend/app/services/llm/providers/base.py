@@ -54,6 +54,8 @@ class LLMProviderStreamChunk:
     response_metadata: dict[str, Any] = field(default_factory=dict)
     finish_reason: str | None = None
     raw: Any = None
+    reasoning_summary_delta: str = ""
+    display_reasoning_delta: str = ""
 
 
 @dataclass(frozen=True)
@@ -105,6 +107,7 @@ class BaseLLMProvider(ABC):
     ) -> LLMProviderOptions:
         # 兼容旧的扁平写法，同时支持后续更清晰的分组写法。
         options = dict(raw_options or {})
+        options.pop("reasoning_profiles", None)
         connection = options.pop("connection", {}) or {}
         generation = options.pop("generation", {}) or {}
         langchain = options.pop("langchain", {}) or {}

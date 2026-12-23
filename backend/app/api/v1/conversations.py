@@ -1,29 +1,22 @@
-import json
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response, status
-from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
 from app.db.session import get_db_session
 from app.models.user import User
 from app.schemas.conversation import (
-    ActiveStreamRead,
     BranchSwitchRead,
     ConversationCreate,
     ConversationForkCreate,
     ConversationForkRead,
-    ConversationMessageCreate,
     ConversationRead,
     ConversationUpdate,
-    MessageEdit,
-    MessageCreate,
-    MessageRegenerate,
     MessageRead,
 )
-from app.services.conversation import ConversationService, ConversationStreamEvent
+from app.services.conversation import ConversationService
 
 
 router = APIRouter(prefix="/conversations", tags=["conversations"])
@@ -48,26 +41,6 @@ async def create_conversation(
     return await ConversationService(session).create_conversation(
         user_id=current_user.id,
         payload=payload,
-    )
-
-
-@router.post("/messages/stream")
-async def stream_new_conversation_message(
-    payload: ConversationMessageCreate,
-    current_user: Annotated[User, Depends(get_current_user)],
-    session: Annotated[AsyncSession, Depends(get_db_session)],
-) -> StreamingResponse:
-    service = ConversationService(session)
-    # 首条消息入口先创建 active stream，再把当前请求作为第一个订阅者挂上去。
-    conversation_id, stream_id = await service.start_stream_new_conversation_message(
-        user_id=current_user.id,
-        payload=payload,
-    )
-    return stream_response(
-        service=service,
-        user_id=current_user.id,
-        conversation_id=conversation_id,
-        stream_id=stream_id,
     )
 
 
@@ -126,116 +99,6 @@ async def list_messages(
     )
 
 
-@router.post("/{conversation_id}/messages/stream")
-async def stream_user_message(
-    conversation_id: UUID,
-    payload: MessageCreate,
-    current_user: Annotated[User, Depends(get_current_user)],
-    session: Annotated[AsyncSession, Depends(get_db_session)],
-) -> StreamingResponse:
-    service = ConversationService(session)
-    stream_id = await service.start_stream_user_message(
-        user_id=current_user.id,
-        conversation_id=conversation_id,
-        content=payload.content,
-        llm_config_id=payload.llm_config_id,
-        parent_message_id=payload.parent_message_id,
-        idempotency_key=payload.idempotency_key,
-        model=payload.model,
-        file_ids=payload.file_ids if payload.file_ids else None,
-    )
-    return stream_response(
-        service=service,
-        user_id=current_user.id,
-        conversation_id=conversation_id,
-        stream_id=stream_id,
-    )
-
-
-@router.post("/{conversation_id}/messages/{message_id}/regenerate/stream")
-async def stream_regenerate_assistant(
-    conversation_id: UUID,
-    message_id: UUID,
-    *,
-    payload: MessageRegenerate | None = None,
-    current_user: Annotated[User, Depends(get_current_user)],
-    session: Annotated[AsyncSession, Depends(get_db_session)],
-) -> StreamingResponse:
-    service = ConversationService(session)
-    # 重发 assistant 时同样先创建 active stream，再把当前连接接到 replay/live 订阅上。
-    stream_id = await service.start_stream_regenerate_assistant(
-        user_id=current_user.id,
-        conversation_id=conversation_id,
-        message_id=message_id,
-        llm_config_id=payload.llm_config_id if payload else None,
-        idempotency_key=payload.idempotency_key if payload else None,
-        model=payload.model if payload else None,
-    )
-    return stream_response(
-        service=service,
-        user_id=current_user.id,
-        conversation_id=conversation_id,
-        stream_id=stream_id,
-    )
-
-
-@router.post("/{conversation_id}/messages/{message_id}/edit/stream")
-async def stream_edit_user_message(
-    conversation_id: UUID,
-    message_id: UUID,
-    payload: MessageEdit,
-    current_user: Annotated[User, Depends(get_current_user)],
-    session: Annotated[AsyncSession, Depends(get_db_session)],
-) -> StreamingResponse:
-    service = ConversationService(session)
-    # 编辑 user 后创建新的 user/assistant 分支，并订阅这条新 active stream。
-    stream_id = await service.start_stream_edit_user_message(
-        user_id=current_user.id,
-        conversation_id=conversation_id,
-        message_id=message_id,
-        payload=payload,
-    )
-    return stream_response(
-        service=service,
-        user_id=current_user.id,
-        conversation_id=conversation_id,
-        stream_id=stream_id,
-    )
-
-
-@router.get(
-    "/{conversation_id}/messages/{message_id}/active-stream", response_model=ActiveStreamRead
-)
-async def get_message_active_stream(
-    conversation_id: UUID,
-    message_id: UUID,
-    current_user: Annotated[User, Depends(get_current_user)],
-    session: Annotated[AsyncSession, Depends(get_db_session)],
-) -> ActiveStreamRead:
-    # branch 恢复先查当前 message 所关联的活跃流，再按 stream_id 做 replay/live 订阅。
-    return await ConversationService(session).get_message_active_stream(
-        user_id=current_user.id,
-        conversation_id=conversation_id,
-        message_id=message_id,
-    )
-
-
-@router.get("/{conversation_id}/streams/{stream_id}")
-async def subscribe_stream_by_id(
-    conversation_id: UUID,
-    stream_id: str,
-    current_user: Annotated[User, Depends(get_current_user)],
-    session: Annotated[AsyncSession, Depends(get_db_session)],
-) -> StreamingResponse:
-    service = ConversationService(session)
-    return stream_response(
-        service=service,
-        user_id=current_user.id,
-        conversation_id=conversation_id,
-        stream_id=stream_id,
-    )
-
-
 @router.post(
     "/{conversation_id}/messages/{message_id}/switch",
     response_model=BranchSwitchRead,
@@ -273,59 +136,3 @@ async def fork_conversation(
         message_id=message_id,
         payload=payload,
     )
-
-
-@router.post(
-    "/{conversation_id}/messages/{message_id}/cancel",
-    response_model=MessageRead,
-    status_code=status.HTTP_202_ACCEPTED,
-)
-async def cancel_message_generation(
-    conversation_id: UUID,
-    message_id: UUID,
-    current_user: Annotated[User, Depends(get_current_user)],
-    session: Annotated[AsyncSession, Depends(get_db_session)],
-) -> MessageRead:
-    # 取消接口只负责发出停止信号；真正的最终状态由流式生成协程落库。
-    return await ConversationService(session).cancel_message_generation(
-        user_id=current_user.id,
-        conversation_id=conversation_id,
-        message_id=message_id,
-    )
-
-
-def stream_response(
-    *,
-    service: ConversationService,
-    user_id: UUID,
-    conversation_id: UUID,
-    stream_id: str,
-) -> StreamingResponse:
-    # 所有 SSE 路由共用同一个响应包装，避免 headers 和订阅逻辑在多个入口漂移。
-    async def event_generator():
-        async for event in service.subscribe_stream(
-            user_id=user_id,
-            conversation_id=conversation_id,
-            stream_id=stream_id,
-        ):
-            yield encode_sse_event(event)
-
-    return StreamingResponse(
-        event_generator(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "X-Accel-Buffering": "no",
-        },
-    )
-
-
-def encode_sse_event(event: ConversationStreamEvent) -> str:
-    # SSE 事件之间用空行分隔，data 使用紧凑 JSON 方便前端逐事件解析。
-    data = json.dumps(event.data, ensure_ascii=False, separators=(",", ":"))
-    sse_lines = []
-    if event.event_id:
-        sse_lines.append(f"id: {event.event_id}")
-    sse_lines.append(f"event: {event.event}")
-    sse_lines.append(f"data: {data}")
-    return "\n".join(sse_lines) + "\n\n"

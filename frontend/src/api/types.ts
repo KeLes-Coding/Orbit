@@ -18,6 +18,7 @@ export interface User {
 }
 
 export interface Conversation {
+  path_revision?: number
   id: string
   thread_id?: string | null
   user_id: string
@@ -36,12 +37,6 @@ export interface Conversation {
   metadata: Record<string, unknown>
   created_at: string
   updated_at: string
-}
-
-export interface StreamEnvelope {
-  stream_id: string
-  seq: number
-  event_id: string
 }
 
 export interface Message {
@@ -74,7 +69,10 @@ export interface Message {
   updated_at?: string
 }
 
+export type ReasoningOptions = Pick<import('../protocol/types').NewChat, 'reasoning' | 'thinking_budget'>
+
 export interface LlmConfig {
+  reasoning_capabilities?: Record<string, { profile: string; choices: NonNullable<ReasoningOptions['reasoning']>[] }>
   id: string
   user_id: string
   name: string
@@ -91,6 +89,7 @@ export interface LlmConfig {
 }
 
 export interface LlmProvider {
+  reasoning_profiles?: string[]
   id: string
   name: string
   requires_api_key: boolean
@@ -123,30 +122,11 @@ export interface CreateConversationPayload {
   metadata?: Record<string, unknown>
 }
 
-export interface CreateConversationMessagePayload {
-  content: string
-  llm_config_id?: string | null
-  model?: string | null
-  chat_mode?: string
-  metadata?: Record<string, unknown>
-  idempotency_key?: string | null
-  file_ids?: string[]
-}
-
 export interface UpdateConversationPayload {
   title?: string
   llm_config_id?: string | null
   chat_mode?: string
   metadata?: Record<string, unknown>
-}
-
-export interface SendMessagePayload {
-  content: string
-  llm_config_id?: string | null
-  parent_message_id?: string | null
-  idempotency_key?: string | null
-  model?: string | null
-  file_ids?: string[]
 }
 
 export interface ConversationFile {
@@ -177,6 +157,7 @@ export type ContentPart =
     }
 
 export interface BranchSwitchResponse {
+  path_revision: number
   active_leaf_message_id?: string | null
   messages: Message[]
 }
@@ -185,61 +166,6 @@ export interface ForkConversationResponse {
   conversation: Conversation
   messages: Message[]
 }
-
-export interface ActiveStreamResponse {
-  conversation_id: string
-  message_id: string
-  assistant_message_id: string
-  stream_id: string
-}
-
-export type StreamMessageEvent =
-  | {
-      event: 'conversation.created'
-      data: StreamEnvelope & {
-        conversation: Conversation
-      }
-    }
-  | {
-      event: 'conversation.updated'
-      data: StreamEnvelope & {
-        conversation: Conversation
-      }
-    }
-  | {
-      event: 'conversation.run_state_changed'
-      data: StreamEnvelope & {
-        conversation_id: string
-        has_active_run: boolean
-      }
-    }
-  | {
-      event: 'message.created'
-      data: StreamEnvelope & {
-        user_message?: Message
-        assistant_message: Message
-      }
-    }
-  | {
-      event: 'message.delta'
-      data: StreamEnvelope & {
-        message_id: string
-        delta: string
-      }
-    }
-  | {
-      event: 'message.reasoning_delta'
-      data: StreamEnvelope & {
-        message_id: string
-        delta: string
-      }
-    }
-  | {
-      event: 'message.completed' | 'message.failed' | 'message.cancelled'
-      data: StreamEnvelope & {
-        message: Message
-      }
-    }
 
 export interface ProbeModelsPayload {
   provider: string

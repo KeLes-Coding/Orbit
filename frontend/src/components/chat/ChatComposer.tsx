@@ -4,11 +4,12 @@ import { useAutosizeTextarea } from "@/hooks/useAutosizeTextarea"
 import { FilePreviewItem, type PendingFile } from "./FilePreviewItem"
 
 interface ChatComposerProps {
+  reasoningControl?: React.ReactNode
   draft: string
   setDraft: (text: string) => void
   isSending: boolean
   onSend: () => void
-  onStop: () => void
+  onStop?: () => void
   onClearError: () => void
   errorMessage?: string
   isAuthenticated: boolean
@@ -21,6 +22,7 @@ interface ChatComposerProps {
 }
 
 export function ChatComposer({
+  reasoningControl,
   draft,
   setDraft,
   isSending,
@@ -150,6 +152,7 @@ export function ChatComposer({
         </p>
       )}
       <div className={`composer${isSending ? " is-sending" : ""}${isDragging ? " composer-dragover-inner" : ""}`}>
+        {reasoningControl}
         <textarea
           ref={ref}
           value={draft}
@@ -184,7 +187,7 @@ export function ChatComposer({
           >
             <Paperclip className="h-4 w-4" />
           </button>
-          {isSending ? (
+          {onStop ? (
             <button
               type="button"
               className="send-button stop-button"

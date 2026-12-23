@@ -21,6 +21,7 @@ class ConversationUpdate(BaseModel):
 
 
 class ConversationRead(BaseModel):
+    path_revision: int = 1
     # 会话响应模型，metadata_ 序列化为 metadata，避开 SQLAlchemy 保留属性名。
     model_config = ConfigDict(from_attributes=True)
 
@@ -140,6 +141,7 @@ class ActiveStreamRead(BaseModel):
 
 
 class BranchSwitchRead(BaseModel):
+    path_revision: int = 1
     # 切换 branch 后返回新的 visible path，前端可直接替换消息数组。
     active_leaf_message_id: UUID | None
     messages: list[MessageRead]

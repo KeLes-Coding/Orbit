@@ -1,0 +1,120 @@
+{
+  "Command": {
+    "valid": {
+      "version": 1,
+      "command_id": "00000000-0000-4000-8000-000000000001",
+      "type": "turn.create",
+      "data": {"trigger": "chat", "agent_id": "chat", "input": {"operation": "new", "content": "hello"}}
+    },
+    "invalid": [
+      {"type": "turn.unknown"},
+      {"version": true},
+      {"data": {"trigger": "chat", "agent_id": "chat", "input": {"operation": "send", "content": "no anchor"}}}
+    ]
+  },
+  "CommandReceipt": {
+    "valid": {
+      "command_id": "00000000-0000-4000-8000-000000000001",
+      "turn_id": "00000000-0000-4000-8000-000000000002",
+      "root_run_id": "00000000-0000-4000-8000-000000000003",
+      "conversation_id": null,
+      "revision": 1,
+      "accepted_at": "2026-12-19T10:30:00Z"
+    },
+    "invalid": [
+      {"command_id": "bad-id"},
+      {"accepted_at": "2026-12-19T10:30:00"},
+      {"accepted_at": "2026-12-19T10:30:00+08:00"}
+    ]
+  },
+  "ErrorResponse": {
+    "valid": {
+      "request_id": "00000000-0000-4000-8000-000000000004",
+      "code": "revision_conflict",
+      "message": "Revision changed",
+      "retryable": false,
+      "details": {"revision": 2}
+    },
+    "invalid": [{"retryable": "false"}, {"message": "  "}]
+  },
+  "Event": {
+    "valid": {
+      "version": 1,
+      "event_id": "00000000-0000-4000-8000-000000000005",
+      "turn_id": "00000000-0000-4000-8000-000000000002",
+      "run_id": "00000000-0000-4000-8000-000000000003",
+      "occurred_at": "2026-12-19T10:30:00Z",
+      "seq": 2,
+      "type": "run.status_changed",
+      "data": {"from": "running", "to": "waiting", "revision": 2}
+    },
+    "invalid": [
+      {"seq": 9007199254740992},
+      {"seq": 1},
+      {"step_id": "00000000-0000-4000-8000-000000000006"},
+      {"data": {"previous": "running", "to": "waiting", "revision": 2}}
+    ]
+  },
+  "EventPage": {
+    "valid": {"items": [], "next_after": 0, "has_more": false},
+    "invalid": [{"items": [{"type": "unknown"}]}, {"next_after": -1}]
+  },
+  "ActiveTurns": {
+    "valid": [],
+    "invalid": [[{"status": "running"}]]
+  },
+  "RunSnapshot": {
+    "valid": {
+      "turn_id": "00000000-0000-4000-8000-000000000002",
+      "run_id": "00000000-0000-4000-8000-000000000003",
+      "parent_run_id": null,
+      "parent_step_id": null,
+      "agent_id": "chat",
+      "agent_revision": "v1",
+      "status": "running",
+      "budget": {"timeout_ms": 1000, "max_iterations": 1, "max_tool_calls": 0, "max_depth": 0, "max_concurrency": 1, "max_tokens": 1000},
+      "usage": {"input_tokens": null, "output_tokens": null, "complete": false},
+      "allowed_actions": ["turn.cancel"]
+    },
+    "invalid": [{"allowed_actions": ["unknown"]}]
+  },
+  "StepSnapshot": {
+    "valid": {
+      "step_id": "00000000-0000-4000-8000-000000000006",
+      "run_id": "00000000-0000-4000-8000-000000000003",
+      "kind": "model",
+      "name": "chat",
+      "iteration": 1,
+      "status": "running",
+      "attempts": [{"attempt": 1, "status": "running"}]
+    },
+    "invalid": [{"attempts": [{"attempt": 0, "status": "running"}]}]
+  },
+  "TurnSnapshot": {
+    "valid": {
+      "turn_id": "00000000-0000-4000-8000-000000000002",
+      "root_run_id": "00000000-0000-4000-8000-000000000003",
+      "status": "running",
+      "revision": 2,
+      "through_seq": 2,
+      "runs": [{
+        "turn_id": "00000000-0000-4000-8000-000000000002",
+        "run_id": "00000000-0000-4000-8000-000000000003",
+        "parent_run_id": null,
+        "parent_step_id": null,
+        "agent_id": "chat",
+        "agent_revision": "v1",
+        "status": "running",
+        "budget": {"timeout_ms": 1000, "max_iterations": 1, "max_tool_calls": 0, "max_depth": 0, "max_concurrency": 1, "max_tokens": 1000},
+        "usage": {"input_tokens": null, "output_tokens": null, "complete": false},
+        "allowed_actions": []
+      }],
+      "steps": [],
+      "pending_approvals": [],
+      "messages": [],
+      "artifacts": [],
+      "usage": {"input_tokens": null, "output_tokens": null, "complete": false}
+    },
+    "invalid": [{"runs": [{}]}, {"through_seq": 0}]
+  }
+}

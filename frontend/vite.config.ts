@@ -17,10 +17,11 @@ export default defineConfig(({ mode }) => {
       },
     },
     server: {
+      strictPort: env.ORBIT_DEV_STRICT_PORT === 'true',
       allowedHosts: allowedHosts?.length ? allowedHosts : undefined,
       proxy: {
         '/api': {
-          target: 'http://127.0.0.1:8000',
+          target: `http://127.0.0.1:${env.ORBIT_BACKEND_PORT || '8000'}`,
           changeOrigin: true,
         },
       },

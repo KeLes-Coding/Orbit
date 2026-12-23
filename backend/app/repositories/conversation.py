@@ -4,9 +4,25 @@ from uuid import UUID
 
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import with_expression
 
 from app.models.conversation import Conversation
 from app.models.message import Message
+from app.models.runtime import Turn
+
+
+def _active_conversations(user_id: UUID):
+    active = select(Turn.id).where(
+        Turn.conversation_id == Conversation.id,
+        Turn.user_id == user_id,
+        Turn.closed_at.is_(None),
+    ).exists()
+    return (
+        select(Conversation)
+        .where(Conversation.user_id == user_id, Conversation.archived_at.is_(None))
+        .options(with_expression(Conversation.has_active_run, active))
+        .execution_options(populate_existing=True)
+    )
 
 
 class ConversationRepository:
@@ -16,11 +32,7 @@ class ConversationRepository:
 
     async def list_active(self, user_id: UUID) -> list[Conversation]:
         # 会话列表按最近更新时间倒序，符合聊天产品的常见展示方式。
-        statement = (
-            select(Conversation)
-            .where(Conversation.user_id == user_id, Conversation.archived_at.is_(None))
-            .order_by(Conversation.updated_at.desc())
-        )
+        statement = _active_conversations(user_id).order_by(Conversation.updated_at.desc())
         result = await self.session.execute(statement)
         return list(result.scalars().all())
 
@@ -32,11 +44,7 @@ class ConversationRepository:
         for_update: bool = False,
     ) -> Conversation | None:
         # 会话读取带 user_id，确保用户只能访问自己的会话。
-        statement = select(Conversation).where(
-            Conversation.id == conversation_id,
-            Conversation.user_id == user_id,
-            Conversation.archived_at.is_(None),
-        )
+        statement = _active_conversations(user_id).where(Conversation.id == conversation_id)
         if for_update:
             statement = statement.with_for_update()
         result = await self.session.execute(statement)
@@ -259,6 +267,7 @@ class MessageRepository:
         revision_type: str = "normal",
         idempotency_key: str | None = None,
         content_parts: list = [],
+        select_child: bool = True,
     ) -> Message:
         sequence_no = await ConversationRepository(self.session).allocate_message_sequence_no(conversation_id)
         message = Message(
@@ -276,7 +285,7 @@ class MessageRepository:
         )
         self.session.add(message)
         await self.session.flush()
-        if parent_message is not None:
+        if parent_message is not None and select_child:
             # active_child 是分支选择源，创建新 child 时同步让父节点选中新分支。
             parent_message.active_child_message_id = message.id
             await self.session.flush()
@@ -294,6 +303,7 @@ class MessageRepository:
         source_message_id: UUID | None = None,
         revision_type: str = "normal",
         idempotency_key: str | None = None,
+        select_child: bool = True,
     ) -> Message:
         # 先写入 streaming 占位；它也是树上的普通 child，可被取消、重发或切换。
         sequence_no = await ConversationRepository(self.session).allocate_message_sequence_no(conversation_id)
@@ -314,7 +324,7 @@ class MessageRepository:
         )
         self.session.add(message)
         await self.session.flush()
-        if parent_message is not None:
+        if parent_message is not None and select_child:
             # assistant 生成后成为当前 user 节点选中的 child。
             parent_message.active_child_message_id = message.id
             await self.session.flush()
@@ -323,7 +333,10 @@ class MessageRepository:
 
     async def set_conversation_active_leaf(self, *, conversation: Conversation, message: Message | None) -> None:
         # active_leaf 只是路径终点缓存，便于快速加载和继续发送。
-        conversation.active_leaf_message_id = message.id if message else None
+        leaf_id = message.id if message else None
+        if conversation.active_leaf_message_id != leaf_id:
+            conversation.path_revision = (conversation.path_revision or 1) + 1
+            conversation.active_leaf_message_id = leaf_id
         await self.session.flush()
 
     async def resolve_active_leaf_from(self, *, conversation_id: UUID, message: Message) -> Message:
